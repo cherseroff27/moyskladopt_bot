@@ -1,3 +1,5 @@
+from aiogram.fsm.context import FSMContext
+from app.states.registration import RegistrationStates
 
 from aiogram import Router
 from aiogram.filters import CommandStart
@@ -11,7 +13,7 @@ router = Router()
 
 
 @router.message(CommandStart())
-async def command_start(message: Message):
+async def command_start(message: Message, state: FSMContext):
 
     user = message.from_user
 
@@ -29,26 +31,35 @@ async def command_start(message: Message):
             status = client.registration_status
 
     if status == "pending":
+        await state.clear()
+        await state.set_state(RegistrationStates.full_name)
+
         text = (
             "Добро пожаловать в Единый центр закупок!\n\n"
-            "Для начала работы необходимо "
-            "пройти регистрацию.\n\n"
-            "Анкета регистрации скоро будет доступна."
+            "Для начала работы необходимо пройти регистрацию.\n\n"
+            "Шаг 1 из 4.\n"
+            "Укажите ваше имя и фамилию:"
         )
 
     elif status == "awaiting_verification":
+        await state.clear()
+
         text = (
             "Ваша анкета уже получена.\n\n"
             "Регистрация ожидает проверки сотрудником."
         )
 
     elif status == "active":
+        await state.clear()
+
         text = (
             "С возвращением!\n\n"
             "Ваша регистрация подтверждена."
         )
 
     elif status == "rejected":
+        await state.clear()
+
         text = (
             "Ваша регистрация не была подтверждена.\n"
             "Для уточнения информации обратитесь "
