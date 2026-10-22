@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     DB_NAME: str
     DB_USER: str
     DB_PASSWORD: str
+    bot_token: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
