@@ -1,5 +1,10 @@
-
 from aiogram.fsm.state import State, StatesGroup
+
+from aiogram.types import (
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+)
 
 
 class RegistrationStates(StatesGroup):
