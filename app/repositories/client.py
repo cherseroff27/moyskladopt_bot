@@ -86,3 +86,33 @@ async def update_client_registration(
     await session.flush()
 
     return client
+
+
+async def get_pending_applications(
+    session: AsyncSession,
+    limit: int = 10,
+) -> list[Client]:
+
+    stmt = (
+        select(Client)
+        .where(
+            Client.registration_status
+            == "awaiting_verification"
+        )
+        .order_by(
+            Client.created_at.asc(),
+            Client.id.asc(),
+        )
+        .limit(limit)
+    )
+
+    result = await session.scalars(stmt)
+
+    return list(result.all())
+
+
+async def get_client_by_id(
+    session: AsyncSession,
+    client_id: int,
+) -> Client | None:
+    return await session.get(Client, client_id)
