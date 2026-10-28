@@ -10,6 +10,7 @@ from app.models.client import Client
 from app.repositories.registration_decision import (
     create_registration_decision,
 )
+from app.models.registration_decision import RegistrationDecision
 
 
 VERIFICATION_METHODS = {
@@ -78,9 +79,7 @@ async def approve_registration(
 
     # Запрос к внешнему API выполняем до блокировки
     # строки клиента в PostgreSQL.
-    counterparty = await get_counterparty(
-        counterparty_id
-    )
+    counterparty = await get_counterparty(counterparty_id)
 
     if counterparty.get("id") != counterparty_id:
         raise ValueError(
@@ -157,3 +156,182 @@ async def reject_registration(
     await session.flush()
 
     return decision.id
+
+
+async def revoke_registration_approval(
+    session: AsyncSession,
+    client_id: int,
+    original_decision_id: int,
+    admin_telegram_id: int,
+    reason: str,
+) -> int:
+
+    if not is_admin(admin_telegram_id):
+        raise PermissionError(
+            "Недостаточно административных прав"
+        )
+
+    reason = reason.strip()
+
+    if not 10 <= len(reason) <= 1000:
+        raise ValueError(
+            "Причина отмены должна содержать "
+            "от 10 до 1000 символов"
+        )
+
+    if client_id <= 0 or original_decision_id <= 0:
+        raise ValueError(
+            "Некорректный идентификатор"
+        )
+
+    # Блокируем клиента на время транзакции.
+    stmt = (
+        select(Client)
+        .where(Client.id == client_id)
+        .with_for_update()
+    )
+
+    result = await session.execute(stmt)
+    client = result.scalar_one_or_none()
+
+    if client is None:
+        raise ValueError("Клиент не найден")
+
+    if client.registration_status != "active":
+        raise ValueError(
+            "Клиент не находится в статусе active"
+        )
+
+    # Проверяем последнее административное решение.
+    decision_stmt = (
+        select(RegistrationDecision)
+        .where(
+            RegistrationDecision.client_id == client_id
+        )
+        .order_by(RegistrationDecision.id.desc())
+        .limit(1)
+    )
+
+    decision_result = await session.execute(
+        decision_stmt
+    )
+
+    last_decision = decision_result.scalar_one_or_none()
+
+    if (
+        last_decision is None
+        or last_decision.id != original_decision_id
+        or last_decision.decision != "approved"
+        or last_decision.moysklad_id != client.moysklad_id
+    ):
+        raise ValueError(
+            "Указанное подтверждение не является "
+            "последним действующим решением"
+        )
+
+    # Создаём новую запись, сохраняя историю.
+    new_decision = await create_registration_decision(
+        session=session,
+        client_id=client.id,
+        admin_telegram_id=admin_telegram_id,
+        decision="approval_revoked",
+        moysklad_id=client.moysklad_id,
+        comment=(
+            f"Отмена решения №{original_decision_id}. "
+            f"Причина: {reason}"
+        ),
+    )
+
+    client.registration_status = "awaiting_verification"
+    client.moysklad_id = None
+
+    await session.flush()
+
+    return new_decision.id
+
+async def revoke_registration_rejection(
+    session: AsyncSession,
+    client_id: int,
+    original_decision_id: int,
+    admin_telegram_id: int,
+    reason: str,
+) -> int:
+
+    if not is_admin(admin_telegram_id):
+        raise PermissionError(
+            "Недостаточно административных прав"
+        )
+
+    reason = reason.strip()
+
+    if not 10 <= len(reason) <= 1000:
+        raise ValueError(
+            "Причина отмены должна содержать "
+            "от 10 до 1000 символов"
+        )
+
+    if client_id <= 0 or original_decision_id <= 0:
+        raise ValueError(
+            "Некорректный идентификатор"
+        )
+
+    # Блокируем строку клиента.
+    stmt = (
+        select(Client)
+        .where(Client.id == client_id)
+        .with_for_update()
+    )
+
+    result = await session.execute(stmt)
+    client = result.scalar_one_or_none()
+
+    if client is None:
+        raise ValueError("Клиент не найден")
+
+    if client.registration_status != "rejected":
+        raise ValueError(
+            "Клиент не находится в статусе rejected"
+        )
+
+    # Получаем последнее административное решение.
+    decision_stmt = (
+        select(RegistrationDecision)
+        .where(
+            RegistrationDecision.client_id == client_id
+        )
+        .order_by(RegistrationDecision.id.desc())
+        .limit(1)
+    )
+
+    result = await session.execute(decision_stmt)
+    last_decision = result.scalar_one_or_none()
+
+    if (
+        last_decision is None
+        or last_decision.id != original_decision_id
+        or last_decision.decision != "rejected"
+    ):
+        raise ValueError(
+            "Указанное отклонение не является "
+            "последним действующим решением"
+        )
+
+    # Фиксируем отмену в журнале.
+    new_decision = await create_registration_decision(
+        session=session,
+        client_id=client.id,
+        admin_telegram_id=admin_telegram_id,
+        decision="rejection_revoked",
+        comment=(
+            f"Отмена решения №{original_decision_id}. "
+            f"Причина: {reason}"
+        ),
+    )
+
+    # Возвращаем клиента на проверку.
+    client.registration_status = "awaiting_verification"
+    client.moysklad_id = None
+
+    await session.flush()
+
+    return new_decision.id
