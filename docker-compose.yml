@@ -7,10 +7,10 @@ services:
     environment:
       POSTGRES_DB: moyskladopt_bot_db
       POSTGRES_USER: bot_user
-      POSTGRES_PASSWORD: bot_password
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
 
     ports:
-      - "5432:5432"
+      - "127.0.0.1:55432:5432"
 
     volumes:
       - postgres_data:/var/lib/postgresql
@@ -24,7 +24,7 @@ services:
 
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@example.com
-      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?PGADMIN_PASSWORD is required}
 
     ports:
       - "5050:80"
