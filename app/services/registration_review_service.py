@@ -20,6 +20,19 @@ VERIFICATION_METHODS = {
 }
 
 
+def ensure_not_self_approval(
+    *,
+    client_telegram_id: int,
+    admin_telegram_id: int,
+) -> None:
+    """Администратор не может одобрить собственную заявку."""
+    if client_telegram_id == admin_telegram_id:
+        raise PermissionError(
+            "Нельзя подтверждать собственную заявку. "
+            "Её должен проверить другой администратор."
+        )
+
+
 async def get_client_for_review(
     session: AsyncSession,
     client_id: int,
@@ -95,6 +108,12 @@ async def approve_registration(
     client = await get_client_for_review(
         session=session,
         client_id=client_id,
+    )
+
+    # Защита на уровне сервиса, независимо от Telegram-обработчика.
+    ensure_not_self_approval(
+        client_telegram_id=client.telegram_id,
+        admin_telegram_id=admin_telegram_id,
     )
 
     # Сохраняем административное решение.

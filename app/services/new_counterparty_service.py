@@ -10,6 +10,7 @@ from app.core.security import is_admin
 from app.repositories.registration_decision import create_registration_decision
 from app.services.registration_review_service import (
     VERIFICATION_METHODS,
+    ensure_not_self_approval,
     get_client_for_review,
 )
 
@@ -39,6 +40,10 @@ async def activate_created_counterparty(
 
     counterparty_id = str(UUID(counterparty_id))
     client = await get_client_for_review(session, client_id)
+    ensure_not_self_approval(
+        client_telegram_id=client.telegram_id,
+        admin_telegram_id=admin_telegram_id,
+    )
 
     decision = await create_registration_decision(
         session=session,

@@ -18,6 +18,7 @@ from app.services.new_counterparty_service import activate_created_counterparty
 from app.services.registration_notification_service import notify_registration_result
 from app.services.registration_review_service import (
     VERIFICATION_METHODS,
+    ensure_not_self_approval,
     get_client_for_review,
 )
 
@@ -112,10 +113,14 @@ async def begin_duplicate_review(callback: CallbackQuery, state: FSMContext):
 
     try:
         async with async_session_factory() as session:
-            await get_client_for_review(session, data["client_id"])
-    except ValueError:
+            client = await get_client_for_review(session, data["client_id"])
+            ensure_not_self_approval(
+                client_telegram_id=client.telegram_id,
+                admin_telegram_id=callback.from_user.id,
+            )
+    except (ValueError, PermissionError) as exc:
         await state.clear()
-        await callback.answer("Заявка уже обработана", show_alert=True)
+        await callback.answer(str(exc), show_alert=True)
         return
 
     candidates = data.get("checked_candidate_names") or []
@@ -231,10 +236,14 @@ async def begin_creation(callback: CallbackQuery, state: FSMContext):
 
     try:
         async with async_session_factory() as session:
-            await get_client_for_review(session, data["client_id"])
-    except ValueError:
+            client = await get_client_for_review(session, data["client_id"])
+            ensure_not_self_approval(
+                client_telegram_id=client.telegram_id,
+                admin_telegram_id=callback.from_user.id,
+            )
+    except (ValueError, PermissionError) as exc:
         await state.clear()
-        await callback.answer("Заявка уже обработана или недоступна", show_alert=True)
+        await callback.answer(str(exc), show_alert=True)
         return
 
     await state.set_state(NewCounterpartyStates.creation_method)
@@ -366,7 +375,12 @@ async def execute_creation(callback: CallbackQuery, state: FSMContext):
             async with session.begin():
                 # Блокировка ДО POST: предотвращает параллельное создание
                 # по одной заявке разными администраторами.
-                await get_client_for_review(session, client_id)
+                client = await get_client_for_review(session, client_id)
+                # Важно: проверяем ДО необратимого POST в МойСклад.
+                ensure_not_self_approval(
+                    client_telegram_id=client.telegram_id,
+                    admin_telegram_id=callback.from_user.id,
+                )
 
                 # Внешняя операция: PostgreSQL НЕ может отменить этот POST.
                 created = await create_counterparty(name)
@@ -381,6 +395,13 @@ async def execute_creation(callback: CallbackQuery, state: FSMContext):
                     comment=audit_comment,
                 )
 
+    except PermissionError as exc:
+        await state.clear()
+        await callback.message.edit_text(
+            f"⛔ {exc}\n\nКарточка в МойСклад не создавалась. "
+            "Заявку должен подтвердить другой администратор."
+        )
+        return
     except httpx.HTTPStatusError as exc:
         logger.warning("МойСклад вернул HTTP %s", exc.response.status_code)
         await state.clear()
