@@ -1,49 +1,78 @@
-import asyncio
+"""Integration tests for the PostgreSQL client repository.
 
-from app.db.database import async_session_factory
+Run from the project root:
+    python -m unittest tests.test_client_repository -v
+
+IMPORTANT: These tests use the database configured in .env. They write
+uncommitted test rows and roll back after each test. A dedicated test
+PostgreSQL database is recommended.
+"""
+
+import secrets
+import unittest
+
+from sqlalchemy import func, select
+
+from app.db.database import async_session_factory, engine
+from app.models.client import Client
 from app.repositories.client import (
     create_client,
     get_client_by_telegram_id,
+    get_or_create_client,
 )
 
 
-TEST_TELEGRAM_ID = 123456789
+class ClientRepositoryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.session = async_session_factory()
+        # A unique ID prevents collisions with existing records.
+        self.telegram_id = 8_000_000_000_000 + secrets.randbelow(1_000_000_000)
 
+    async def asyncTearDown(self):
+        try:
+            # Neither the client nor its related test data is committed.
+            await self.session.rollback()
+        finally:
+            await self.session.close()
+            # Each test uses its own asyncio loop.
+            await engine.dispose()
 
-async def main():
-    async with async_session_factory() as session:
-        async with session.begin():
-
-            client = await get_client_by_telegram_id(
-                session,
-                TEST_TELEGRAM_ID,
-            )
-
-            if client is None:
-                client = await create_client(
-                    session,
-                    TEST_TELEGRAM_ID,
-                )
-
-                print("Создан новый клиент.")
-            else:
-                print("Клиент уже существует.")
-
-            print(f"ID в PostgreSQL: {client.id}")
-            print(f"Telegram ID: {client.telegram_id}")
-            print(f"Статус: {client.registration_status}")
-
-    # Повторно читаем запись в новой сессии.
-    async with async_session_factory() as session:
+    async def test_01_unknown_telegram_id_returns_none(self):
         client = await get_client_by_telegram_id(
-            session,
-            TEST_TELEGRAM_ID,
+            self.session,
+            self.telegram_id,
         )
+        self.assertIsNone(client)
 
-        if client is not None:
-            print("\nПроверка после сохранения:")
-            print(f"Клиент найден, ID: {client.id}")
+    async def test_02_create_and_find_client(self):
+        client = await create_client(
+            self.session,
+            self.telegram_id,
+        )
+        self.assertIsInstance(client.id, int)
+        self.assertGreater(client.id, 0)
+        self.assertEqual(client.telegram_id, self.telegram_id)
+        self.assertEqual(client.registration_status, "pending")
+
+        found = await get_client_by_telegram_id(
+            self.session,
+            self.telegram_id,
+        )
+        self.assertIsNotNone(found)
+        self.assertEqual(found.id, client.id)
+
+    async def test_03_get_or_create_does_not_duplicate_client(self):
+        first = await get_or_create_client(self.session, self.telegram_id)
+        second = await get_or_create_client(self.session, self.telegram_id)
+        self.assertEqual(first.id, second.id)
+
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(Client)
+            .where(Client.telegram_id == self.telegram_id)
+        )
+        self.assertEqual(count, 1)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    unittest.main()
