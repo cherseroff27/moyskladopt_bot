@@ -1,7 +1,7 @@
 """Integration tests for the PostgreSQL client repository.
 
 Run from the project root:
-    python -m unittest tests.test_client_repository -v
+    python run_tests.py -v
 
 IMPORTANT: These tests use the database configured in .env. They write
 uncommitted test rows and roll back after each test. A dedicated test
@@ -14,6 +14,7 @@ import unittest
 from sqlalchemy import func, select
 
 from app.db.database import async_session_factory, engine
+from tests.db_safety import assert_test_database
 from app.models.client import Client
 from app.repositories.client import (
     create_client,
@@ -24,6 +25,8 @@ from app.repositories.client import (
 
 class ClientRepositoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Fail closed BEFORE opening a session or issuing SQL.
+        assert_test_database(engine)
         self.session = async_session_factory()
         # A unique ID prevents collisions with existing records.
         self.telegram_id = 8_000_000_000_000 + secrets.randbelow(1_000_000_000)

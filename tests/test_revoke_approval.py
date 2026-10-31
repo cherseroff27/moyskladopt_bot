@@ -1,7 +1,7 @@
 """Проверки отмены подтверждения регистрации.
 
 Запуск из корня проекта:
-    python -m unittest tests.test_revoke_approval -v
+    python run_tests.py -v
 
 ВНИМАНИЕ: используется PostgreSQL, настроенный в .env. Тесты создают
 временные записи и выполняют ROLLBACK, но отдельная тестовая БД безопаснее.
@@ -16,6 +16,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 
 from app.db.database import async_session_factory, engine
+from tests.db_safety import assert_test_database
 from app.models.client import Client
 from app.models.registration_decision import RegistrationDecision
 from app.repositories.registration_decision import create_registration_decision
@@ -28,6 +29,8 @@ REASON = "Отмена тестового подтверждения по рез
 
 class RevokeApprovalTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Fail closed BEFORE opening a session or issuing SQL.
+        assert_test_database(engine)
         self.session = async_session_factory()
         self.telegram_id = 8_000_000_000_000 + secrets.randbelow(1_000_000_000)
         self.counterparty_id = str(uuid4())

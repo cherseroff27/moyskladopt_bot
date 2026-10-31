@@ -1,7 +1,7 @@
 """Integration tests for admin review: PostgreSQL rollback, MoySklad mocked.
 
 Run from the project root:
-    python -m unittest tests.test_registration_review -v
+    python run_tests.py -v
 
 WARNING: These tests connect to the database configured in the project's .env.
 They roll back their own changes, but should preferably run against a test DB.
@@ -15,6 +15,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.db.database import async_session_factory, engine
+from tests.db_safety import assert_test_database
 from app.models.client import Client
 from app.models.registration_decision import RegistrationDecision
 from app.services.registration_review_service import (
@@ -28,6 +29,8 @@ TEST_ADMIN_ID = 111222333
 
 class RegistrationReviewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Fail closed BEFORE opening a session or issuing SQL.
+        assert_test_database(engine)
         # Each test uses its own PostgreSQL session and transaction.
         self.session = async_session_factory()
         self.counterparty_id = str(uuid4())

@@ -1,7 +1,7 @@
 """Integration tests for submitting a registration application.
 
 Run from the project root:
-    python -m unittest tests.test_submit_registration -v
+    python run_tests.py -v
 
 IMPORTANT: These tests use PostgreSQL configured in .env. They never
 commit their writes and roll back each test. Prefer a separate test DB.
@@ -13,6 +13,7 @@ import unittest
 from sqlalchemy import func, select
 
 from app.db.database import async_session_factory, engine
+from tests.db_safety import assert_test_database
 from app.models.client import Client
 from app.repositories.client import get_client_by_telegram_id
 from app.services.client_service import start_registration, submit_registration
@@ -20,6 +21,8 @@ from app.services.client_service import start_registration, submit_registration
 
 class SubmitRegistrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        # Fail closed BEFORE opening a session or issuing SQL.
+        assert_test_database(engine)
         self.session = async_session_factory()
         self.telegram_id = 8_000_000_000_000 + secrets.randbelow(1_000_000_000)
 
