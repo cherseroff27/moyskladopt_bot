@@ -1,4 +1,6 @@
 
+import logging
+
 from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
@@ -23,6 +25,7 @@ from app.services.registration_notification_service import (
 
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 
 def rejection_keyboard() -> InlineKeyboardMarkup:
@@ -268,11 +271,23 @@ async def execute_rejection(
         )
         return
 
-    notification_sent = await notify_registration_result(
-        bot=callback.bot,
-        client_id=client_id,
-        expected_status="rejected",
-    )
+    # Решение уже зафиксировано транзакцией PostgreSQL.
+    # Очищаем FSM ДО уведомления, чтобы исключение Telegram API
+    # не оставило администратору возможность повторно нажать «отклонить».
+    await state.clear()
+
+    try:
+        notification_sent = await notify_registration_result(
+            bot=callback.bot,
+            client_id=client_id,
+            expected_status="rejected",
+        )
+    except Exception:
+        logger.exception(
+            "Не удалось отправить уведомление об отказе клиенту №%s",
+            client_id,
+        )
+        notification_sent = False
 
     # Готовим результат отправки уведомления.
 
@@ -285,9 +300,6 @@ async def execute_rejection(
         notification_text = (
             "⚠️ Не удалось отправить уведомление клиенту."
         )
-
-    # Завершаем административный диалог.
-    await state.clear()
 
     # Показываем администратору результат.
     await callback.message.edit_text(
