@@ -2,12 +2,18 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
+from aiogram.exceptions import TelegramAPIError
 
 from app.core.config import settings
 from app.db.database import engine
 
 from app.handlers.start import router as start_router
 from app.handlers.registration import router as registration_router
+from app.handlers.stock_subscriptions import router as stock_subscriptions_router
+from app.handlers.client_ui import router as client_ui_router
+from app.handlers.supply_requests import router as supply_requests_router
+from app.handlers.supply_requests_admin import router as supply_requests_admin_router
 from app.handlers.admin.applications import router as admin_router
 from app.handlers.admin.review import router as admin_review_router
 from app.handlers.admin.revoke import router as revoke_router
@@ -33,8 +39,26 @@ async def main():
 
     dp.include_router(start_router)
     dp.include_router(registration_router)
+    dp.include_router(supply_requests_admin_router)
+    dp.include_router(supply_requests_router)
+    dp.include_router(client_ui_router)
+    # Поддерживаем старые inline-кнопки sub:add / sub:del из прежних сообщений.
+    dp.include_router(stock_subscriptions_router)
 
     try:
+        try:
+            await bot.set_my_commands([
+                BotCommand(command="start", description="Начало работы / регистрация"),
+                BotCommand(command="menu", description="Главное меню ЕЦЗ"),
+                BotCommand(command="find", description="Поиск по каталогу"),
+                BotCommand(command="subscriptions", description="Мои подписки"),
+                BotCommand(command="status", description="Статус регистрации"),
+                BotCommand(command="request", description="Заявка на следующую поставку"),
+                BotCommand(command="my_requests", description="Мои заявки"),
+                BotCommand(command="supply_requests", description="Заявки клиентов (сотрудникам)"),
+            ])
+        except TelegramAPIError as error:
+            logging.warning("Не удалось установить меню команд Telegram: %s", error)
         await dp.start_polling(bot)
     finally:
         await engine.dispose()

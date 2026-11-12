@@ -7,6 +7,7 @@ from aiogram.exceptions import TelegramAPIError
 
 from app.db.database import async_session_factory
 from app.repositories.client import get_client_by_id
+from app.ui.client import main_keyboard
 
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,8 @@ async def notify_registration_result(
             "Для оформления заказов используйте "
             "мобильное приложение Единого центра "
             "закупок для бизнеса.\n\n"
-            "Отправьте /start, чтобы открыть бота."
+            "Главное меню теперь доступно на клавиатуре ниже.\n"
+            "Также можно отправить /start."
         )
 
     else:
@@ -76,6 +78,7 @@ async def notify_registration_result(
         await bot.send_message(
             chat_id=telegram_id,
             text=text,
+            reply_markup=main_keyboard() if expected_status == "active" else None,
         )
 
     except (TelegramAPIError, OSError) as error:

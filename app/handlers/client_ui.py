@@ -1,0 +1,641 @@
+"""Клиентский интерфейс ЕЦЗ: меню → поиск → карточка → подписка.
+
+Здесь только Telegram-навигация. Существующие сервисы отвечают за права, БД
+и операции подписки. Старые /find, /subscriptions и callback sub:* сохраняются.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import re
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from aiogram import F, Router
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.core.security import is_admin
+from app.db.database import async_session_factory
+from app.models.stock import StockItem
+from app.services.stock_units_service import get_unit_labels, format_stock_unit
+from app.models.stock_subscription import StockSubscription
+from app.models.stock_warehouse import WAREHOUSE_CODES, WarehouseStockSyncState
+from app.services.stock_subscription_service import (
+    LIST_LIMIT, SubscriptionAccessError, add_subscription, clean_search_term,
+    display_quantity, find_items, get_warehouse_quantities, list_subscriptions,
+    parse_stock_id, remove_subscription, require_active_client,
+    warehouse_snapshot_ready, validate_warehouse,
+)
+from app.states.catalog import CatalogStates
+from app.ui.client import (
+    BTN_APP, BTN_HELP, BTN_PROFILE, BTN_SEARCH, BTN_SUBSCRIPTIONS,
+    BTN_WAREHOUSES, MENU_LABELS, app_keyboard, main_keyboard,
+    navigation_keyboard, verified_app_url,
+)
+
+router = Router()
+DISPLAY_WAREHOUSE_NAMES = {"main": "Основной склад", "sample": "Образцовый 2 ФЕНИКС"}
+PAGE_SIZE = 5
+MAX_PAGE = 200
+# 30 минут — временный защитный порог интерфейса, а не SLA МойСклад.
+FRESHNESS_LIMIT = timedelta(minutes=30)
+
+
+def _safe(value: object) -> str:
+    return html.escape(str(value or ""), quote=False)
+
+
+def _short(value: str, size: int = 37) -> str:
+    return value if len(value) <= size else value[:size - 1] + "…"
+
+
+def _key(query: str) -> str:
+    return hashlib.sha256(query.encode("utf-8")).hexdigest()[:10]
+
+
+def normalize_customer_text(text: str) -> str:
+    """Простые клиентские фразы → товарный запрос (не ИИ и не fuzzy search)."""
+    text = " ".join((text or "").strip().split())
+    # Удаляем только узнаваемые вводные фразы в начале, не трогаем слова названия.
+    text = re.sub(
+        r"^(?:а\s+)?(?:есть\s+ли|есть|найди(?:те)?|покажи(?:те)?|сколько\s+осталось|у\s+вас\s+есть)\s+",
+        "", text, flags=re.IGNORECASE,
+    )
+    return text.rstrip(" ?!.,")
+
+
+def _freshness(states: list[WarehouseStockSyncState], now: datetime | None = None) -> tuple[str, bool]:
+    """Видимая метка актуальности без ложных обещаний о наличии."""
+    now = now or datetime.now(timezone.utc)
+    by_code = {row.warehouse_code: row for row in states}
+    if set(by_code) != set(WAREHOUSE_CODES):
+        return "⚠️ Остатки складов ещё загружаются", False
+    stamps = [by_code[code].last_completed_at for code in WAREHOUSE_CODES]
+    if any(stamp is None for stamp in stamps):
+        return "⚠️ Нет завершённой синхронизации", False
+    # Приоритет у самой старой успешной синхронизации из двух складов.
+    stamp = min(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc) for stamp in stamps)
+    text = f"Обновлено: {stamp.astimezone(timezone.utc):%d.%m.%Y %H:%M} UTC"
+    fresh = timedelta(0) <= now - stamp <= FRESHNESS_LIMIT
+    if not fresh:
+        text = "⚠️ Данные могут быть устаревшими. " + text
+    return text, fresh
+
+
+async def _check_access(telegram_id: int) -> None:
+    async with async_session_factory() as session:
+        await require_active_client(session, telegram_id)
+
+
+def _private_message(message: Message) -> bool:
+    return bool(message.from_user and message.chat.type == ChatType.PRIVATE)
+
+
+def _private_callback(callback: CallbackQuery) -> bool:
+    return bool(isinstance(callback.message, Message) and callback.message.chat.type == ChatType.PRIVATE)
+
+
+async def _send_error(message: Message) -> None:
+    await message.answer("Функции доступны после подтверждения регистрации. Отправьте /start.")
+
+
+async def _edit(callback: CallbackQuery, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
+    """Старое Telegram-сообщение могло быть удалено; не скрываем ошибки кроме 'not modified'."""
+    try:
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+
+
+async def _sync_states(session) -> list[WarehouseStockSyncState]:
+    return list((await session.scalars(select(WarehouseStockSyncState))).all())
+
+
+def _home_text() -> str:
+    return (
+        "<b>👋 Единый центр закупок для бизнеса</b>\n\n"
+        "Проверяйте наличие товаров на двух складах, следите за интересующими "
+        "позициями, оставляйте заявки на следующую поставку и переходите к заказу в приложении ЕЦЗ.\n\n"
+        "Выберите действие на клавиатуре ниже 👇"
+    )
+
+
+@router.message(Command("menu"))
+async def command_menu(message: Message, state: FSMContext) -> None:
+    if not _private_message(message):
+        return
+    try:
+        await _check_access(message.from_user.id)
+    except SubscriptionAccessError:
+        await _send_error(message)
+        return
+    await state.set_state(None)
+    await message.answer(_home_text(), parse_mode="HTML", reply_markup=main_keyboard(is_admin(message.from_user.id)))
+
+
+@router.callback_query(F.data == "ux:home")
+async def go_home(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Откройте бота в личных сообщениях", show_alert=True)
+        return
+    try:
+        await _check_access(callback.from_user.id)
+    except SubscriptionAccessError:
+        await callback.answer("Сначала подтвердите регистрацию: /start", show_alert=True)
+        return
+    await state.set_state(None)
+    await callback.answer()
+    # Reply-клавиатура сохраняется в чате после /start; повторим её на случай старых диалогов.
+    await callback.message.answer(_home_text(), parse_mode="HTML", reply_markup=main_keyboard(is_admin(callback.from_user.id)))
+
+
+async def _ask_search(message: Message, state: FSMContext) -> None:
+    await state.set_state(CatalogStates.waiting_query)
+    await message.answer(
+        "🔎 <b>Поиск по каталогу ЕЦЗ</b>\n\n"
+        "Напишите название товара или артикул, например: <i>сыр моцарелла</i>.\n"
+        "Можно ввести несколько слов в любом порядке.\n\n"
+        "Для выхода нажмите другую кнопку меню.",
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "ux:search")
+async def search_from_button(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        await _check_access(callback.from_user.id)
+    except SubscriptionAccessError:
+        await callback.answer("Сначала подтвердите регистрацию", show_alert=True)
+        return
+    await callback.answer()
+    await _ask_search(callback.message, state)
+
+
+async def _show_search(target: Message | CallbackQuery, state: FSMContext, query: str, page: int) -> None:
+    query = clean_search_term(query)
+    if not isinstance(page, int) or not 1 <= page <= MAX_PAGE:
+        raise ValueError("Недопустимая страница поиска")
+    async with async_session_factory() as session:
+        await require_active_client(session, target.from_user.id)
+        ready = await warehouse_snapshot_ready(session)
+        if not ready:
+            text = "⌛ Остатки ещё загружаются. Попробуйте поиск немного позже."
+            if isinstance(target, CallbackQuery):
+                await _edit(target, text, navigation_keyboard())
+            else:
+                await target.answer(text, reply_markup=navigation_keyboard())
+            return
+        entries = await find_items(session, query, limit=PAGE_SIZE + 1, offset=(page - 1) * PAGE_SIZE)
+        items = entries[:PAGE_SIZE]
+        values = await get_warehouse_quantities(session, [item.moysklad_id for item in items])
+        units = await get_unit_labels(session, [item.moysklad_id for item in items])
+        freshness, _ = _freshness(await _sync_states(session))
+
+    await state.update_data(ux_query=query, ux_page=page, ux_key=_key(query))
+    await state.set_state(None)
+    if not items:
+        text = (
+            f"🔎 По запросу <b>{_safe(query)}</b> ничего не найдено.\n"
+            "Попробуйте другое название или артикул."
+            if page == 1 else
+            "На этой странице товаров больше нет. Вернитесь назад."
+        )
+        rows = []
+        if page > 1:
+            rows.append([InlineKeyboardButton(
+                text="◀️ На предыдущую страницу", callback_data=f"ux:pg:{_key(query)}:{page-1}",
+            )])
+        rows.extend([
+            [InlineKeyboardButton(text="🔎 Новый поиск", callback_data="ux:search")],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")],
+        ])
+        keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    else:
+        previews = []
+        for i, item in enumerate(items, 1):
+            main = display_quantity(values.get((item.moysklad_id, "main"), Decimal(0)))
+            sample = display_quantity(values.get((item.moysklad_id, "sample"), Decimal(0)))
+            unit = _safe(format_stock_unit(units.get(item.moysklad_id)))
+            previews.append(
+                f"<b>{(page-1)*PAGE_SIZE+i}. {_safe(_short(item.name, 105))}</b>\n"
+                f"   🏬 Основной: {main} {unit} · 📍 Образцовый: {sample} {unit}"
+            )
+        text = (
+            f"🔎 <b>Результаты поиска: {_safe(query)}</b>\n"
+            f"Страница {page} · нажмите на товар, чтобы узнать детали.\n\n"
+            + "\n\n".join(previews)
+            + f"\n\n{_safe(freshness)}"
+        )
+        rows = [[InlineKeyboardButton(
+            text=f"📦 {(page-1)*PAGE_SIZE+i}. {_short(item.name, 30)}",
+            callback_data=f"ux:item:{item.moysklad_id}",
+        )] for i, item in enumerate(items, 1)]
+        pager = []
+        if page > 1:
+            pager.append(InlineKeyboardButton(text="◀️ Назад", callback_data=f"ux:pg:{_key(query)}:{page-1}"))
+        if len(entries) > PAGE_SIZE and page < MAX_PAGE:
+            pager.append(InlineKeyboardButton(text="Далее ▶️", callback_data=f"ux:pg:{_key(query)}:{page+1}"))
+        if pager:
+            rows.append(pager)
+        rows.extend([
+            [InlineKeyboardButton(text="🔎 Новый поиск", callback_data="ux:search")],
+            [InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")],
+        ])
+        keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    if isinstance(target, CallbackQuery):
+        await _edit(target, text, keyboard)
+    else:
+        await target.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.message(Command("find"))
+async def command_find(message: Message, state: FSMContext) -> None:
+    if not _private_message(message):
+        return
+    query = (message.text or "").partition(" ")[2].strip()
+    try:
+        await _check_access(message.from_user.id)
+        if not query:
+            await _ask_search(message, state)
+        else:
+            await _show_search(message, state, query, 1)
+    except SubscriptionAccessError:
+        await _send_error(message)
+    except ValueError as exc:
+        await message.answer(_safe(str(exc)))
+
+
+@router.message(CatalogStates.waiting_query, F.text)
+async def enter_search_query(message: Message, state: FSMContext) -> None:
+    if not _private_message(message):
+        return
+    if message.text in MENU_LABELS:
+        await state.set_state(None)
+        await _dispatch_menu(message, state)
+        return
+    if message.text.startswith("/"):
+        await message.answer("Напишите название товара или нажмите другую кнопку меню.")
+        return
+    try:
+        await _show_search(message, state, normalize_customer_text(message.text), 1)
+    except SubscriptionAccessError:
+        await _send_error(message)
+    except ValueError as exc:
+        await message.answer(_safe(str(exc)))
+
+
+@router.callback_query(F.data.startswith("ux:pg:"))
+async def paginate_search(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        _, _, fingerprint, number = callback.data.split(":", 3)
+        page = int(number)
+        data = await state.get_data()
+        query = data.get("ux_query")
+        if not query or fingerprint != _key(query):
+            raise ValueError("Поиск устарел. Начните новый поиск")
+        await _show_search(callback, state, query, page)
+        await callback.answer()
+    except (ValueError, SubscriptionAccessError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+@router.callback_query(F.data == "ux:back")
+async def back_to_search(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    data = await state.get_data()
+    query = data.get("ux_query")
+    if not query:
+        await callback.answer("История поиска недоступна. Начните новый поиск", show_alert=True)
+        return
+    try:
+        await _show_search(callback, state, query, int(data.get("ux_page", 1)))
+        await callback.answer()
+    except (ValueError, SubscriptionAccessError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+async def _show_item(callback: CallbackQuery, item_id: str) -> None:
+    item_id = parse_stock_id(item_id)
+    async with async_session_factory() as session:
+        client = await require_active_client(session, callback.from_user.id)
+        item = await session.scalar(select(StockItem).where(StockItem.moysklad_id == item_id))
+        if not item:
+            raise ValueError("Товар больше не найден в каталоге")
+        ready = await warehouse_snapshot_ready(session)
+        values = await get_warehouse_quantities(session, [item_id]) if ready else {}
+        units = await get_unit_labels(session, [item_id])
+        states = await _sync_states(session)
+        subs = (await session.scalars(select(StockSubscription).where(
+            StockSubscription.client_id == client.id, StockSubscription.moysklad_id == item_id,
+        ))).all()
+        subscribed = {s.warehouse_code for s in subs}
+
+    freshness, fresh = _freshness(states)
+    lines = [f"📦 <b>{_safe(item.name)}</b>"]
+    if item.article:
+        lines.append(f"Артикул: <code>{_safe(item.article)}</code>")
+    lines.extend(["", "<b>Наличие по складам:</b>"])
+    for code in WAREHOUSE_CODES:
+        if not ready:
+            label = "⌛ Нет актуального снимка"
+        else:
+            quantity = values.get((item_id, code), Decimal(0))
+            label = (f"✅ {display_quantity(quantity)} {_safe(format_stock_unit(units.get(item_id)))}"
+                     if quantity > 0 else "❌ Нет в наличии")
+        lines.append(f"• {_safe(DISPLAY_WAREHOUSE_NAMES[code])}: {label}")
+    lines.append(f"\n{_safe(freshness)}")
+    if not fresh:
+        lines.append("Количество необходимо уточнить перед оформлением заказа.")
+    lines.append("\nУведомление придёт, когда выбранный склад перейдёт с нулевого остатка на положительный.")
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{'🔕 Отписаться' if code in subscribed else '🔔 Следить'} · {DISPLAY_WAREHOUSE_NAMES[code]}",
+            callback_data=f"ux:toggle:{code}:{item_id}",
+        )]
+        for code in WAREHOUSE_CODES
+    ]
+    app_url = verified_app_url(getattr(settings, "ecz_app_url", None))
+    if app_url:
+        rows.append([InlineKeyboardButton(text="📲 Открыть приложение ЕЦЗ", url=app_url)])
+    rows.extend([
+        [InlineKeyboardButton(text="🛒 Заявка на следующую поставку", callback_data=f"rq:new:{item_id}")],
+        [InlineKeyboardButton(text="◀️ К результатам", callback_data="ux:back")],
+        [InlineKeyboardButton(text="🔔 Мои подписки", callback_data="ux:subs:1")],
+        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")],
+    ])
+    await _edit(callback, "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(F.data.startswith("ux:item:"))
+async def open_item(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        await state.set_state(None)
+        await _show_item(callback, callback.data.split(":", 2)[2])
+        await callback.answer()
+    except (ValueError, SubscriptionAccessError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+@router.callback_query(F.data.startswith("ux:toggle:"))
+async def toggle_subscription(callback: CallbackQuery) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        parts = callback.data.split(":")
+        if len(parts) != 4:
+            raise ValueError("Некорректная кнопка")
+        code, item_id = validate_warehouse(parts[2]), parse_stock_id(parts[3])
+        async with async_session_factory() as session:
+            async with session.begin():
+                client = await require_active_client(session, callback.from_user.id)
+                current = await session.scalar(select(StockSubscription.id).where(
+                    StockSubscription.client_id == client.id,
+                    StockSubscription.warehouse_code == code,
+                    StockSubscription.moysklad_id == item_id,
+                ))
+                if current is None:
+                    if not await warehouse_snapshot_ready(session):
+                        raise ValueError("Остатки ещё загружаются")
+                    await add_subscription(session, callback.from_user.id, item_id, warehouse_code=code)
+                    action = "Подписка добавлена"
+                else:
+                    await remove_subscription(session, callback.from_user.id, item_id, warehouse_code=code)
+                    action = "Подписка удалена"
+        await _show_item(callback, item_id)
+        await callback.answer(action)
+    except (ValueError, SubscriptionAccessError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+async def _show_subscriptions(target: Message | CallbackQuery, page: int) -> None:
+    if not isinstance(page, int) or not 1 <= page <= MAX_PAGE:
+        raise ValueError("Номер страницы должен быть от 1 до 200")
+    async with async_session_factory() as session:
+        entries = await list_subscriptions(session, target.from_user.id, page=page)
+        ready = await warehouse_snapshot_ready(session)
+        values = await get_warehouse_quantities(session, [item.moysklad_id for _, item in entries]) if ready else {}
+        units = await get_unit_labels(session, [item.moysklad_id for _, item in entries])
+        freshness, _ = _freshness(await _sync_states(session))
+    items = entries[:LIST_LIMIT]
+    if not items and page > 1:
+        # Не сканируем сотни пустых страниц по произвольному номеру страницы.
+        # Если последняя подписка удалена, возвращаемся к началу списка.
+        await _show_subscriptions(target, 1)
+        return
+    lines = [f"🔔 <b>Мои подписки</b> · страница {page}", ""]
+    rows = []
+    if not items:
+        lines.append("Здесь пока нет подписок. Найдите товар и выберите склад, за которым хотите следить.")
+    for index, (sub, item) in enumerate(items, 1):
+        qty = values.get((item.moysklad_id, sub.warehouse_code), Decimal(0))
+        availability = (
+            "⌛ Остатки загружаются" if not ready else
+            (f"✅ {display_quantity(qty)} {_safe(format_stock_unit(units.get(item.moysklad_id)))}"
+             if qty > 0 else "❌ Нет в наличии")
+        )
+        lines.append(
+            f"<b>{(page-1)*LIST_LIMIT+index}. {_safe(_short(item.name, 105))}</b>\n"
+            f"   {_safe(DISPLAY_WAREHOUSE_NAMES.get(sub.warehouse_code, sub.warehouse_code))} · {availability}\n"
+        )
+        rows.append([InlineKeyboardButton(
+            text=f"🔕 Убрать {(page-1)*LIST_LIMIT+index}. {_short(item.name, 22)}",
+            callback_data=f"ux:del:{sub.warehouse_code}:{item.moysklad_id}:{page}",
+        )])
+    if items:
+        lines.append(_safe(freshness))
+    pager = []
+    if page > 1:
+        pager.append(InlineKeyboardButton(text="◀️ Предыдущая", callback_data=f"ux:subs:{page-1}"))
+    if len(entries) > LIST_LIMIT and page < MAX_PAGE:
+        pager.append(InlineKeyboardButton(text="Следующая ▶️", callback_data=f"ux:subs:{page+1}"))
+    if pager:
+        rows.append(pager)
+    rows.extend([
+        [InlineKeyboardButton(text="➕ Найти ещё товар", callback_data="ux:search")],
+        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")],
+    ])
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
+    if isinstance(target, CallbackQuery):
+        await _edit(target, "\n".join(lines), markup)
+    else:
+        await target.answer("\n".join(lines), reply_markup=markup, parse_mode="HTML")
+
+
+@router.message(Command("subscriptions"))
+async def command_subscriptions(message: Message, state: FSMContext) -> None:
+    if not _private_message(message):
+        return
+    raw_page = (message.text or "").partition(" ")[2].strip()
+    try:
+        page = int(raw_page) if raw_page else 1
+        await state.set_state(None)
+        await _show_subscriptions(message, page)
+    except (ValueError, SubscriptionAccessError) as exc:
+        await message.answer(str(exc) if isinstance(exc, ValueError) else "Сначала подтвердите регистрацию: /start")
+
+
+@router.callback_query(F.data.startswith("ux:subs:"))
+async def paginate_subscriptions(callback: CallbackQuery, state: FSMContext) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        await state.set_state(None)
+        await _show_subscriptions(callback, int(callback.data.rsplit(":", 1)[1]))
+        await callback.answer()
+    except (ValueError, SubscriptionAccessError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+@router.callback_query(F.data.startswith("ux:del:"))
+async def delete_subscription(callback: CallbackQuery) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Только в личном чате", show_alert=True)
+        return
+    try:
+        parts = callback.data.split(":")
+        if len(parts) != 5:
+            raise ValueError("Некорректная кнопка")
+        code = validate_warehouse(parts[2])
+        item_id = parse_stock_id(parts[3])
+        page = int(parts[4])
+        async with async_session_factory() as session:
+            async with session.begin():
+                removed = await remove_subscription(session, callback.from_user.id, item_id, warehouse_code=code)
+        # Если удалена последняя запись на странице, показываем предыдущую страницу.
+        try:
+            await _show_subscriptions(callback, page)
+        except ValueError:
+            await _show_subscriptions(callback, 1)
+        await callback.answer("Подписка удалена" if removed else "Подписка уже удалена")
+    except (ValueError, SubscriptionAccessError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+
+
+async def _show_profile(message: Message) -> None:
+    async with async_session_factory() as session:
+        client = await require_active_client(session, message.from_user.id)
+        text = (
+            "👤 <b>Мой профиль ЕЦЗ</b>\n\n"
+            f"Имя: {_safe(client.full_name or 'Не указано')}\n"
+            f"Организация: {_safe(client.organization_name or 'Не указана')}\n"
+            f"Вид деятельности: {_safe(client.business_type or 'Не указан')}\n"
+            f"Телефон: {_safe(client.phone or 'Не указан')}\n"
+            "Статус: ✅ Регистрация подтверждена\n"
+            f"Контрагент МойСклад: {'✅ Привязан' if client.moysklad_id else '⚠️ Не привязан'}\n\n"
+            "Для изменения данных обратитесь к сотруднику ЕЦЗ."
+        )
+    await message.answer(text, parse_mode="HTML", reply_markup=navigation_keyboard())
+
+
+async def _show_warehouses(message: Message) -> None:
+    async with async_session_factory() as session:
+        await require_active_client(session, message.from_user.id)
+        text, _ = _freshness(await _sync_states(session))
+    await message.answer(
+        "🏬 <b>Склады ЕЦЗ</b>\n\n"
+        "• <b>Основной склад</b>\n"
+        "• <b>Образцовый 2 ФЕНИКС</b>\n\n"
+        "В карточке каждого товара показывается наличие по обоим складам.\n"
+        f"{_safe(text)}\n\n"
+        "Наличие не является резервом и может измениться до оформления заказа.",
+        parse_mode="HTML", reply_markup=navigation_keyboard(),
+    )
+
+
+async def _show_app(message: Message) -> None:
+    url = getattr(settings, "ecz_app_url", None)
+    await message.answer(
+        "📲 <b>Приложение ЕЦЗ</b>\n\n"
+        + ("Для оформления заказа откройте приложение по кнопке ниже."
+           if verified_app_url(url) else
+           "Прямая ссылка пока не настроена администратором. "
+           "Если приложение уже установлено, откройте его обычным способом."),
+        parse_mode="HTML", reply_markup=app_keyboard(url),
+    )
+
+
+async def _show_help(message: Message) -> None:
+    await message.answer(
+        "❓ <b>Как пользоваться ботом ЕЦЗ</b>\n\n"
+        "🔎 <b>Найти товар</b> — напишите название, выберите позицию и посмотрите остатки.\n"
+        "🔔 <b>Мои подписки</b> — отслеживание появления товара на выбранном складе.\n"
+        "🏬 <b>Склады</b> — информация об обновлении остатков.\n"
+        "👤 <b>Мой профиль</b> — данные подтверждённой регистрации.\n"
+        "📲 <b>Приложение ЕЦЗ</b> — переход для оформления заказов.\n\n"
+        "Покупка и резервирование товара выполняются не в этом боте, а в приложении.\n"
+        "🛒 <b>Заявка на поставку</b> — заранее сообщите, что хотите купить, даже если товара пока нет.\n"
+        "📋 <b>Мои заявки</b> — статус и отмена доступных заявок.\n"
+        "Персональные рекомендации по истории закупок — следующий этап разработки.\n\n"
+        "Команды для тех, кому удобнее: /menu, /find, /subscriptions, /start.",
+        parse_mode="HTML", reply_markup=navigation_keyboard(),
+    )
+
+
+async def _dispatch_menu(message: Message, state: FSMContext) -> None:
+    try:
+        await _check_access(message.from_user.id)
+        if message.text == BTN_SEARCH:
+            await _ask_search(message, state)
+        elif message.text == BTN_SUBSCRIPTIONS:
+            await state.set_state(None)
+            await _show_subscriptions(message, 1)
+        elif message.text == BTN_PROFILE:
+            await state.set_state(None)
+            await _show_profile(message)
+        elif message.text == BTN_WAREHOUSES:
+            await state.set_state(None)
+            await _show_warehouses(message)
+        elif message.text == BTN_APP:
+            await state.set_state(None)
+            await _show_app(message)
+        elif message.text == BTN_HELP:
+            await state.set_state(None)
+            await _show_help(message)
+    except SubscriptionAccessError:
+        await _send_error(message)
+
+
+@router.message(StateFilter(None), F.text.in_(MENU_LABELS))
+async def menu_button(message: Message, state: FSMContext) -> None:
+    if _private_message(message):
+        await _dispatch_menu(message, state)
+
+
+@router.message(StateFilter(None), F.text)
+async def friendly_fallback(message: Message, state: FSMContext) -> None:
+    """Любой пользовательский текст в приватном чате получает ответ.
+
+    Непрефиксные фразы из 2..80 символов рассматриваются как запрос поиска;
+    для неизвестных слеш-команд даём подсказку вместо молчания.
+    """
+    if not _private_message(message):
+        return
+    if message.text.startswith("/"):
+        await message.answer("Не знаю такую команду. Нажмите кнопку меню или отправьте /menu.")
+        return
+    try:
+        await _show_search(message, state, normalize_customer_text(message.text), 1)
+    except SubscriptionAccessError:
+        await _send_error(message)
+    except ValueError:
+        await message.answer("Выберите действие на клавиатуре или нажмите «🔎 Найти товар».", reply_markup=main_keyboard(is_admin(message.from_user.id)))

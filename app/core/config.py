@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     bot_token: str | None = None
     admin_telegram_ids: str = ""
     moysklad_token: str | None = None
+    # Ссылка на приложение задаётся владельцем, не выдумываем её. Только HTTPS.
+    ecz_app_url: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",

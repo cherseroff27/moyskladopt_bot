@@ -1,0 +1,105 @@
+"""Регрессионные тесты нового клиентского интерфейса ЕЦЗ.
+
+Запускаются в общем безопасном наборе: python run_tests.py -v.
+Внешние API в этих тестах не вызываются.
+"""
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from app.handlers import client_ui as ui
+from app.ui import client as kb
+
+
+class ClientUIPureTests(unittest.TestCase):
+    def test_menu_has_main_working_actions(self):
+        keyboard = kb.main_keyboard()
+        labels = {button.text for row in keyboard.keyboard for button in row}
+        self.assertEqual(labels, kb.MENU_LABELS)
+        self.assertTrue(keyboard.resize_keyboard)
+
+    def test_unsafe_app_links_are_not_accepted(self):
+        for value in (None, "", "http://example.org/app", "javascript:alert(1)",
+                      "https://user:pass@example.org/app", "https://example.org/a b", "https://"):
+            with self.subTest(value=value):
+                self.assertIsNone(kb.verified_app_url(value))
+
+    def test_https_app_link_is_accepted(self):
+        url = "https://example.org/app"
+        self.assertEqual(kb.verified_app_url(url), url)
+        self.assertEqual(kb.app_keyboard(url).inline_keyboard[0][0].url, url)
+
+    def test_not_configured_app_link_does_not_show_url_button(self):
+        self.assertTrue(all(button.url is None for row in kb.app_keyboard(None).inline_keyboard for button in row))
+
+    def test_menu_contains_replenishment_requests(self):
+        self.assertIn(kb.BTN_REQUEST, kb.MENU_LABELS)
+        self.assertIn(kb.BTN_MY_REQUESTS, kb.MENU_LABELS)
+        self.assertNotIn(kb.BTN_ADMIN_REQUESTS, kb.MENU_LABELS)
+
+    def test_query_fingerprint_is_short_and_repeatable(self):
+        self.assertEqual(ui._key("сливки"), ui._key("сливки"))
+        self.assertEqual(len(ui._key("сливки")), 10)
+        self.assertNotEqual(ui._key("молоко"), ui._key("сливки"))
+
+    def test_basic_customer_phrases(self):
+        self.assertEqual(ui.normalize_customer_text("Есть сливки 33%?"), "сливки 33%")
+        self.assertEqual(ui.normalize_customer_text("Найдите  сыр   моцарелла!"), "сыр моцарелла")
+        self.assertEqual(ui.normalize_customer_text("молоко"), "молоко")
+
+    def test_html_is_escaped(self):
+        self.assertEqual(ui._safe("Сыр <Острый> & мёд"), "Сыр &lt;Острый&gt; &amp; мёд")
+
+    def test_two_correct_warehouses(self):
+        self.assertEqual(ui.DISPLAY_WAREHOUSE_NAMES["sample"], "Образцовый 2 ФЕНИКС")
+        self.assertEqual(ui.DISPLAY_WAREHOUSE_NAMES["main"], "Основной склад")
+
+    def test_fresh_states(self):
+        t = datetime(2026, 11, 11, 7, 0, tzinfo=timezone.utc)
+        rows = [SimpleNamespace(warehouse_code=c, last_completed_at=t) for c in ("main", "sample")]
+        text, good = ui._freshness(rows, t + timedelta(minutes=10))
+        self.assertTrue(good)
+        self.assertIn("UTC", text)
+
+    def test_stale_state_shows_warning(self):
+        t = datetime(2026, 11, 11, 7, 0, tzinfo=timezone.utc)
+        rows = [SimpleNamespace(warehouse_code=c, last_completed_at=t) for c in ("main", "sample")]
+        text, good = ui._freshness(rows, t + timedelta(minutes=31))
+        self.assertFalse(good)
+        self.assertIn("устаревшими", text)
+
+    def test_missing_warehouse_is_not_fresh(self):
+        rows = [SimpleNamespace(warehouse_code="main", last_completed_at=datetime.now(timezone.utc))]
+        text, good = ui._freshness(rows)
+        self.assertFalse(good)
+        self.assertIn("загружаются", text)
+
+    def test_uuid_callback_is_shorter_than_telegram_limit(self):
+        example = "f325caf9-20b0-11ee-0a80-13e3000ff1d2"
+        self.assertLessEqual(len(f"ux:del:sample:{example}:200".encode("utf-8")), 64)
+        self.assertLessEqual(len(f"ux:toggle:sample:{example}".encode("utf-8")), 64)
+
+
+class ClientUIAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_search_page_rejected_after_new_query(self):
+        callback = SimpleNamespace(
+            data="ux:pg:wrongkey:2", from_user=SimpleNamespace(id=123),
+            answer=AsyncMock(), message=SimpleNamespace(),
+        )
+        state = SimpleNamespace(get_data=AsyncMock(return_value={"ux_query": "сливки"}))
+        with patch.object(ui, "_private_callback", return_value=True):
+            await ui.paginate_search(callback, state)
+        self.assertTrue(callback.answer.await_args.kwargs["show_alert"])
+        self.assertIn("устарел", callback.answer.await_args.args[0])
+
+    async def test_search_asking_sets_correct_state(self):
+        message = SimpleNamespace(answer=AsyncMock())
+        state = SimpleNamespace(set_state=AsyncMock())
+        await ui._ask_search(message, state)
+        state.set_state.assert_awaited_once_with(ui.CatalogStates.waiting_query)
+        self.assertIn("Поиск", message.answer.await_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

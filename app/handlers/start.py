@@ -1,72 +1,132 @@
-from aiogram.fsm.context import FSMContext
-from app.states.registration import RegistrationStates
+"""Единая точка входа: регистрация, ожидание проверки, рабочее меню."""
+from __future__ import annotations
 
-from aiogram import Router
-from aiogram.filters import CommandStart
-from aiogram.types import Message
+from aiogram import F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from app.db.database import async_session_factory
+from app.repositories.client import get_client_by_telegram_id
 from app.services.client_service import start_registration
-
+from app.states.registration import RegistrationStates
+from app.handlers.registration import name_keyboard
+from app.ui.client import main_keyboard
+from app.core.security import is_admin
 
 router = Router()
 
 
+def _awaiting_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 Проверить статус", callback_data="registration:status")],
+    ])
+
+
+def _status_text(client) -> str:
+    status = client.registration_status
+    if status == "awaiting_verification":
+        parts = ["⏳ Ваша анкета уже получена.\n\nРегистрация ожидает проверки сотрудником."]
+        if getattr(client, "id", None):
+            parts.append(f"Номер заявки: {client.id}")
+        if getattr(client, "organization_name", None):
+            parts.append(f"Организация: {client.organization_name}")
+        parts.append("\nКогда сотрудник примет решение, бот сообщит вам.\n"
+                     "Проверить статус можно кнопкой ниже или командой /start.")
+        return "\n".join(parts)
+    if status == "active":
+        return (
+            "👋 С возвращением в ЕЦЗ!\n\n"
+            "Ваша регистрация подтверждена.\n\n"
+            "Здесь можно найти товар, проверить наличие по двум складам, "
+            "подписаться на поступление, оставить заявку на следующую поставку "
+            "и перейти в приложение для заказа.\n\n"
+            "Выберите действие на клавиатуре ниже 👇"
+        )
+    if status == "rejected":
+        return (
+            "❌ Ваша регистрация не была подтверждена.\n\n"
+            "Для уточнения причины или повторного обращения свяжитесь с сотрудником ЕЦЗ."
+        )
+    return (
+        "Добро пожаловать в Единый центр закупок!\n\n"
+        "Для начала работы необходимо пройти регистрацию.\n\n"
+        "Шаг 1 из 4.\nУкажите ваше имя и фамилию:"
+    )
+
+
 @router.message(CommandStart())
-async def command_start(message: Message, state: FSMContext):
-
+async def command_start(message: Message, state: FSMContext) -> None:
     user = message.from_user
-
     if user is None:
         return
-
+    chat = getattr(message, "chat", None)
+    if chat is not None and getattr(chat, "type", "private") != "private":
+        await message.answer("Для регистрации и просмотра статуса откройте личный чат с ботом ЕЦЗ.")
+        return
     async with async_session_factory() as session:
         async with session.begin():
-
-            client = await start_registration(
-                session=session,
-                telegram_id=user.id,
-            )
-
+            client = await start_registration(session=session, telegram_id=user.id)
             status = client.registration_status
-
+    await state.clear()
+    markup = None
     if status == "pending":
-        await state.clear()
         await state.set_state(RegistrationStates.full_name)
-
-        text = (
-            "Добро пожаловать в Единый центр закупок!\n\n"
-            "Для начала работы необходимо пройти регистрацию.\n\n"
-            "Шаг 1 из 4.\n"
-            "Укажите ваше имя и фамилию:"
-        )
-
-    elif status == "awaiting_verification":
-        await state.clear()
-
-        text = (
-            "Ваша анкета уже получена.\n\n"
-            "Регистрация ожидает проверки сотрудником."
-        )
-
+        markup = name_keyboard
     elif status == "active":
-        await state.clear()
-
-        text = (
-            "С возвращением!\n\n"
-            "Ваша регистрация подтверждена."
-        )
-
+        markup = main_keyboard(is_admin(user.id))
+    elif status == "awaiting_verification":
+        markup = _awaiting_keyboard()
     elif status == "rejected":
+        markup = ReplyKeyboardRemove()
+    await message.answer(_status_text(client), reply_markup=markup)
+
+
+@router.message(Command("status"))
+async def command_status(message: Message, state: FSMContext) -> None:
+    user = message.from_user
+    if user is None:
+        return
+    chat = getattr(message, "chat", None)
+    if chat is not None and getattr(chat, "type", "private") != "private":
+        await message.answer("Для регистрации и просмотра статуса откройте личный чат с ботом ЕЦЗ.")
+        return
+    async with async_session_factory() as session:
+        client = await get_client_by_telegram_id(session, user.id)
+    if client is None:
+        await message.answer("Вы ещё не регистрировались. Отправьте /start.")
+        return
+    if client.registration_status == "pending":
+        await message.answer("Анкета ещё не отправлена. Чтобы заполнить её, отправьте /start.")
+    elif client.registration_status == "active":
         await state.clear()
-
-        text = (
-            "Ваша регистрация не была подтверждена.\n"
-            "Для уточнения информации обратитесь "
-            "к сотруднику компании."
-        )
-
+        await message.answer(_status_text(client), reply_markup=main_keyboard(is_admin(user.id)))
+    elif client.registration_status == "awaiting_verification":
+        await message.answer(_status_text(client), reply_markup=_awaiting_keyboard())
     else:
-        text = "Неизвестный статус регистрации."
+        await message.answer(_status_text(client))
 
-    await message.answer(text)
+
+@router.callback_query(F.data == "registration:status")
+async def check_registration_status(callback: CallbackQuery, state: FSMContext) -> None:
+    chat = getattr(callback.message, "chat", None)
+    if chat is not None and getattr(chat, "type", "private") != "private":
+        await callback.answer("Откройте личный чат с ботом ЕЦЗ", show_alert=True)
+        return
+    async with async_session_factory() as session:
+        client = await get_client_by_telegram_id(session, callback.from_user.id)
+    if client is None:
+        await callback.answer("Отправьте /start для регистрации", show_alert=True)
+        return
+    await callback.answer()
+    if not isinstance(callback.message, Message):
+        return
+    if client.registration_status == "active":
+        await state.clear()
+        await callback.message.answer(_status_text(client), reply_markup=main_keyboard(is_admin(callback.from_user.id)))
+    elif client.registration_status == "awaiting_verification":
+        await callback.message.answer(_status_text(client), reply_markup=_awaiting_keyboard())
+    elif client.registration_status == "rejected":
+        await callback.message.answer(_status_text(client))
+    else:
+        await callback.message.answer("Анкета не отправлена. Начните регистрацию командой /start.")
