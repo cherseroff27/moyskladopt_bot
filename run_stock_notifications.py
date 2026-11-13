@@ -131,6 +131,8 @@ async def main(args) -> None:
         EVENT_TTL_HOURS, count_queue, deliver_one, enqueue_new_availability,
     )
     from app.services.personal_stock_service import enqueue_personal, personal_candidates
+    from app.services.low_stock_notification_service import enqueue_low_stock
+    from app.services.low_stock_policy import LowStockPolicy
     from datetime import datetime, timedelta, timezone
     from sqlalchemy import text
     try:
@@ -149,6 +151,11 @@ async def main(args) -> None:
             raise RuntimeError("Обновите схему: python apply_personal_stock_notifications.py --apply")
         now = datetime.now(timezone.utc)
         parameters = dict(min_event_id=min_event_id, now=now, cutoff=now - timedelta(hours=EVENT_TTL_HOURS))
+        policy = LowStockPolicy(
+            settings.low_stock_drop_percent, settings.low_stock_limit,
+            {unit.strip().casefold(): cap for unit, cap in settings.low_stock_limits_by_unit.items()},
+            settings.low_stock_cooldown_hours,
+        )
         if args.preview_personal:
             async with async_session_factory.begin() as session:
                 await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
@@ -162,8 +169,10 @@ async def main(args) -> None:
                 async with session.begin():
                     created = await enqueue_new_availability(session, min_event_id=min_event_id)
                     personal = await enqueue_personal(session, allowed, **parameters)
+                    low_stock = await enqueue_low_stock(session, policy, allowed, **parameters)
             print(f"[NOTIFY] Новых заданий в очереди: {created}")
             print(f"[NOTIFY] Персональных заданий: {personal}")
+            print(f"[NOTIFY] Предупреждений о снижении остатка: {low_stock}")
         if args.send or args.test_send is not None:
             bot = await bot_preflight(settings.bot_token)
             try:
@@ -179,7 +188,8 @@ async def main(args) -> None:
                     counts = {}
                     for _ in range(args.limit):
                         result = await deliver_one(
-                            bot, async_session_factory, allowed, min_event_id=min_event_id
+                            bot, async_session_factory, allowed, min_event_id=min_event_id,
+                            low_stock_policy=policy, app_url=settings.ecz_app_url,
                         )
                         if result is None:
                             break

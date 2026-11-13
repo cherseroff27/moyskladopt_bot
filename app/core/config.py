@@ -1,5 +1,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
+from decimal import Decimal
+from pydantic import Field
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 
@@ -14,6 +16,10 @@ class Settings(BaseSettings):
     moysklad_token: str | None = None
     # Ссылка на приложение задаётся владельцем, не выдумываем её. Только HTTPS.
     ecz_app_url: str | None = None
+    low_stock_drop_percent: int = Field(default=50, ge=1, le=99)
+    low_stock_limit: Decimal = Field(default=Decimal("5"), gt=0)
+    low_stock_limits_by_unit: dict[str, Decimal] = Field(default_factory=dict)
+    low_stock_cooldown_hours: int = Field(default=24, ge=1, le=168)
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",

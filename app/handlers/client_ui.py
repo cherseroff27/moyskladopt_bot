@@ -349,16 +349,17 @@ async def back_to_search(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer(str(exc), show_alert=True)
 
 
-async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: int | None = None) -> None:
+async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: int | None = None,
+                     from_alert: bool = False) -> None:
     item_id = parse_stock_id(item_id)
     async with async_session_factory() as session:
-        if business_page is not None:
+        if business_page is not None or from_alert:
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         client = await require_active_client(session, callback.from_user.id)
         item = await session.scalar(select(StockItem).where(StockItem.moysklad_id == item_id))
         if not item:
             raise ValueError("Товар больше не найден в каталоге")
-        if business_page is None:
+        if business_page is None and not from_alert:
             ready = await warehouse_snapshot_ready(session)
             values = await get_warehouse_quantities(session, [item_id]) if ready else {}
             units = await get_unit_labels(session, [item_id])
@@ -377,7 +378,7 @@ async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: in
     if item.article:
         lines.append(f"Артикул: <code>{_safe(item.article)}</code>")
     lines.extend(["", "<b>Наличие по складам:</b>"])
-    if business_page is None:
+    if business_page is None and not from_alert:
         for code in WAREHOUSE_CODES:
             quantity = values.get((item_id, code), Decimal(0))
             if not ready:
@@ -392,8 +393,8 @@ async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: in
     else:
         lines.extend(_business_stock_lines(product, stamps, datetime.now(timezone.utc)))
         lines.extend(_business_stock_dates(stamps))
-    lines.append("\nУведомление придёт, когда выбранный склад перейдёт с нулевого остатка на положительный.")
-    toggle_prefix = "ux:toggle" if business_page is None else "ux:btoggle"
+    lines.append("\nПодписка сообщает о появлении товара и заметном снижении свободного остатка на выбранном складе.")
+    toggle_prefix = "ux:ltoggle" if from_alert else ("ux:toggle" if business_page is None else "ux:btoggle")
     toggle_suffix = "" if business_page is None else f":{business_page}"
     rows = [
         [InlineKeyboardButton(
@@ -411,7 +412,7 @@ async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: in
     )
     rows.extend([
         [InlineKeyboardButton(text="🛒 Заявка на следующую поставку", callback_data=f"rq:new:{item_id}")],
-        [InlineKeyboardButton(text=back_text, callback_data=back_data)],
+        *([] if from_alert else [[InlineKeyboardButton(text=back_text, callback_data=back_data)]]),
         [InlineKeyboardButton(text="🔔 Мои подписки", callback_data="ux:subs:1")],
         [InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")],
     ])
@@ -420,6 +421,7 @@ async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: in
 
 @router.callback_query(F.data.startswith("ux:item:"))
 @router.callback_query(F.data.startswith("ux:bitem:"))
+@router.callback_query(F.data.startswith("ux:litem:"))
 async def open_item(callback: CallbackQuery, state: FSMContext) -> None:
     if not _private_callback(callback):
         await callback.answer("Только в личном чате", show_alert=True)
@@ -429,7 +431,10 @@ async def open_item(callback: CallbackQuery, state: FSMContext) -> None:
         item_id, _, page = payload.partition(":") if action == "bitem" else (payload, "", "")
         business_page = _business_page(page) if action == "bitem" else None
         await state.set_state(None)
-        await _show_item(callback, item_id, business_page=business_page)
+        if action == "litem":
+            await _show_item(callback, item_id, from_alert=True)
+        else:
+            await _show_item(callback, item_id, business_page=business_page)
         await callback.answer()
     except (ValueError, SubscriptionAccessError) as exc:
         await callback.answer(str(exc), show_alert=True)
@@ -437,6 +442,7 @@ async def open_item(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("ux:toggle:"))
 @router.callback_query(F.data.startswith("ux:btoggle:"))
+@router.callback_query(F.data.startswith("ux:ltoggle:"))
 async def toggle_subscription(callback: CallbackQuery) -> None:
     if not _private_callback(callback):
         await callback.answer("Только в личном чате", show_alert=True)
@@ -464,7 +470,10 @@ async def toggle_subscription(callback: CallbackQuery) -> None:
                 else:
                     await remove_subscription(session, callback.from_user.id, item_id, warehouse_code=code)
                     action = "Подписка удалена"
-        await _show_item(callback, item_id, business_page=business_page)
+        if parts[1] == "ltoggle":
+            await _show_item(callback, item_id, from_alert=True)
+        else:
+            await _show_item(callback, item_id, business_page=business_page)
         await callback.answer(action)
     except (ValueError, SubscriptionAccessError) as exc:
         await callback.answer(str(exc), show_alert=True)
@@ -785,7 +794,7 @@ async def _show_help(message: Message) -> None:
     await message.answer(
         "❓ <b>Как пользоваться ботом ЕЦЗ</b>\n\n"
         "🔎 <b>Найти товар</b> — напишите название, выберите позицию и посмотрите остатки.\n"
-        "🔔 <b>Мои подписки</b> — отслеживание появления товара на выбранном складе.\n"
+        "🔔 <b>Мои подписки</b> — появление товара и заметное снижение остатка на выбранном складе.\n"
         "⭐ <b>Для вашего бизнеса</b> — товары по вашим закупкам и виду деятельности.\n"
         "🏬 <b>Склады</b> — информация об обновлении остатков.\n"
         "👤 <b>Мой профиль</b> — данные подтверждённой регистрации.\n"

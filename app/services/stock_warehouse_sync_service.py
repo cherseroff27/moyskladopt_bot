@@ -11,6 +11,7 @@ from app.integrations.moysklad.stock_warehouse import WarehouseQuantity
 from app.models.stock_warehouse import (
     WAREHOUSE_CODES, WarehouseStockEvent, WarehouseStockItem, WarehouseStockSyncState,
 )
+from app.services.low_stock_policy import DECREASE_EVENT
 
 LOCK_ID = 2026103101  # Тот же lock, что у старого синхронизатора.
 ZERO = Decimal("0")
@@ -85,6 +86,8 @@ async def sync_warehouse_snapshot(
                     events.append(WarehouseEventInfo(product_id, code, product.name, "became_available", before, after))
                 elif after > before > 0:
                     events.append(WarehouseEventInfo(product_id, code, product.name, "availability_increased", before, after))
+                elif before > after > 0:
+                    events.append(WarehouseEventInfo(product_id, code, product.name, DECREASE_EVENT, before, after))
             if apply:
                 row = before_item
                 if row is None:
@@ -121,6 +124,7 @@ async def sync_warehouse_snapshot(
                 event_type=event.kind,
                 quantity_before=event.before,
                 quantity_after=event.after,
+                detected_at=now,
             ))
         for code in WAREHOUSE_CODES:
             state = states.get(code)

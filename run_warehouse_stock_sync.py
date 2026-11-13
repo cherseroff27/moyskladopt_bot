@@ -27,6 +27,7 @@ from app.integrations.moysklad.stock_warehouse import (
 from app.models.stock_warehouse import WAREHOUSE_NAMES
 from app.services.stock_sync_service import sync_stock_snapshot
 from app.services.stock_warehouse_sync_service import sync_warehouse_snapshot
+from app.services.low_stock_policy import DECREASE_EVENT
 
 ROOT = Path(__file__).resolve().parent
 WAREHOUSE_CONFIG = ROOT / ".env.warehouses"
@@ -110,10 +111,12 @@ async def main(*, list_stores: bool, apply: bool) -> None:
                 f"{summary.stale_zeroed[code]}"
             )
         print("[WAREHOUSE] Складских событий:", len(summary.events))
+        print("[WAREHOUSE] Из них снижений положительного остатка:",
+              sum(event.kind == DECREASE_EVENT for event in summary.events))
         for event in summary.events[:15]:
             print(f"  {WAREHOUSE_NAMES[event.warehouse_code]} | {event.name}: {event.before} -> {event.after} ({event.kind})")
         print("[WAREHOUSE] Событий общего отчёта:", len(global_summary.events))
-        print("[WAREHOUSE] Уведомлений в Telegram: 0 — рассылка ещё не подключена")
+        print("[WAREHOUSE] Для доставки уведомлений используется отдельный этап worker.")
     finally:
         await close_moysklad_http_client()
         await engine.dispose()
