@@ -1,4 +1,4 @@
-"""C1.1: проверка/создание таблиц ТОЛЬКО в локальной тестовой PostgreSQL.
+"""История закупок. Проверка и обновление схемы локальной тестовой PostgreSQL.
 
 python apply_purchase_history.py
 python apply_purchase_history.py --apply
@@ -40,7 +40,18 @@ async def main(apply: bool) -> None:
                 print(f"[C1.1] {table.name}: {'уже есть' if existing else 'отсутствует'}")
                 if apply:
                     await conn.run_sync(table.create, checkfirst=True)
-            print("[C1.1] Таблицы готовы" if apply else "[C1.1] Проверка без изменений; для создания: --apply")
+            if apply:
+                await conn.execute(text(
+                    "ALTER TABLE public.purchase_history_sync_state "
+                    "ADD COLUMN IF NOT EXISTS counterparty_id VARCHAR(36)"
+                ))
+            has_link = await conn.scalar(text(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'purchase_history_sync_state' "
+                "AND column_name = 'counterparty_id')"
+            ))
+            print(f"[C1.2] Привязка снимка к UUID контрагента — {'доступна' if has_link else 'требуется --apply'}")
+            print("[C1.2] Схема готова" if apply else "[C1.2] Проверка без записи")
     finally:
         await engine.dispose()
 

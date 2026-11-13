@@ -43,6 +43,7 @@ class PurchaseHistorySyncState(Base):
     __tablename__ = "purchase_history_sync_state"
 
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="RESTRICT"), primary_key=True)
+    counterparty_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     window_start: Mapped[date] = mapped_column(Date, nullable=False)
     window_end_exclusive: Mapped[date] = mapped_column(Date, nullable=False)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

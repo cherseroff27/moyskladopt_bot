@@ -132,10 +132,12 @@ def prepare_history(
     return PreparedHistory(tuple(lines), counts["demand"], counts["salesreturn"], skipped_service)
 
 
-async def require_verified_client(session: AsyncSession, client_id: int) -> Client:
+async def require_verified_client(
+    session: AsyncSession, client_id: int, *, for_update: bool = False,
+) -> Client:
     if client_id <= 0:
         raise ValueError("Некорректный ID клиента")
-    client = await session.get(Client, client_id)
+    client = await session.get(Client, client_id, with_for_update=for_update, populate_existing=for_update)
     if client is None or client.registration_status != "active" or not client.moysklad_id:
         raise RuntimeError("Требуется активный клиент, привязанный к контрагенту МойСклад")
     strict_uuid(client.moysklad_id)
@@ -152,8 +154,9 @@ async def save_history_snapshot(
     Вызывающая сторона ОБЯЗАНА использовать session.begin().
     Сначала API целиком прочитан и проверен, потом единственная транзакция.
     """
-    client = await require_verified_client(session, client_id)
-    if strict_uuid(client.moysklad_id) != strict_uuid(counterparty_id):
+    client = await require_verified_client(session, client_id, for_update=True)
+    counterparty_id = strict_uuid(counterparty_id)
+    if strict_uuid(client.moysklad_id) != counterparty_id:
         raise RuntimeError("Привязка контрагента изменилась во время загрузки")
     existing = await session.scalar(
         select(func.count()).select_from(PurchaseHistoryLine)
@@ -181,6 +184,7 @@ async def save_history_snapshot(
     if state is None:
         state = PurchaseHistorySyncState(client_id=client_id)
         session.add(state)
+    state.counterparty_id = counterparty_id
     state.window_start = start.date()
     state.window_end_exclusive = end.date()
     state.synced_at = datetime.now(timezone.utc)
@@ -210,7 +214,12 @@ async def summarize_client(session: AsyncSession, client_id: int, *, limit: int 
     Для дальнейшего ML важно учитывать частоту заказов, а не сравнивать
     килограммы и штуки друг с другом как одну метрику.
     """
-    await require_verified_client(session, client_id)
+    client = await require_verified_client(session, client_id, for_update=True)
+    state = await session.get(PurchaseHistorySyncState, client_id)
+    if state is None:
+        return []
+    if state.counterparty_id != strict_uuid(client.moysklad_id):
+        raise RuntimeError("Для текущей привязки нет подтверждённого снимка. Повторите импорт с --apply")
     rows = (await session.execute(
         select(PurchaseHistoryLine, StockItem.name, StockUnit.unit_name)
         .outerjoin(StockItem, StockItem.moysklad_id == PurchaseHistoryLine.item_id)
