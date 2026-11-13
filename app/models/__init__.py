@@ -8,3 +8,5 @@ __all__ = ["Client", "RegistrationDecision", "StockItem", "StockEvent", "StockSy
 from app.models.stock_notification import StockNotification
 
 from app.models.supply_request import SupplyRequest, SupplyRequestHistory
+
+from app.models.purchase_history import PurchaseHistoryLine, PurchaseHistorySyncState
