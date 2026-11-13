@@ -253,6 +253,7 @@ async def load_catalog(
 
 async def load_purchase_profile(
     session: AsyncSession, client_id: int, *, today: date | None = None, limit: int = 10,
+    catalog_snapshot: tuple[dict[str, CatalogItem], dict[str, datetime]] | None = None,
 ) -> PurchaseProfile:
     """Читаем историю только для активного клиента и его текущей привязки."""
     if client_id <= 0:
@@ -286,7 +287,7 @@ async def load_purchase_profile(
         period = snapshot.window_start, snapshot.window_end_exclusive
     lines = [HistoryLine(row.item_id, row.assortment_type, row.document_id, row.source_kind, row.quantity, row.moment_msk)
              for _, _, _, row in rows if row is not None and period and period[0] <= row.moment_msk.date() < period[1]]
-    catalog, stamps = await load_catalog(session)
+    catalog, stamps = await load_catalog(session) if catalog_snapshot is None else catalog_snapshot
     return build_profile(today=today, business_type=business_type, snapshot_status=status,
                          snapshot_period=period, lines=lines, catalog=catalog,
                          warehouse_snapshots=stamps, limit=limit)

@@ -24,6 +24,8 @@ from app.core.config import settings
 from app.core.security import is_admin
 from app.db.database import async_session_factory
 from app.models.stock import StockItem
+from app.models.personal_stock_preference import PersonalStockPreference
+from app.services.personal_stock_service import INTERVAL_LABELS, STOCK_FRESHNESS, save_preference
 from app.services.stock_units_service import get_unit_labels, format_stock_unit
 from app.models.stock_subscription import StockSubscription
 from app.models.stock_warehouse import WAREHOUSE_CODES, WarehouseStockSyncState
@@ -49,7 +51,7 @@ DISPLAY_WAREHOUSE_NAMES = {"main": "Основной склад", "sample": "О�
 PAGE_SIZE = 5
 MAX_PAGE = 200
 # 30 минут — временный защитный порог интерфейса, а не SLA МойСклад.
-FRESHNESS_LIMIT = timedelta(minutes=30)
+FRESHNESS_LIMIT = STOCK_FRESHNESS
 BUSINESS_PAGE_SIZE = 4
 BUSINESS_PAGES = 5
 
@@ -689,6 +691,7 @@ def _business_view(
     if pager:
         rows.append(pager)
     rows.extend(navigation_keyboard().inline_keyboard)
+    rows.insert(-1, [InlineKeyboardButton(text="⚙️ Персональные уведомления", callback_data="ux:alert:open")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -726,6 +729,56 @@ async def paginate_business(callback: CallbackQuery, state: FSMContext) -> None:
     else:
         await state.set_state(None)
         await callback.answer()
+
+
+def _personal_alert_view(preference: PersonalStockPreference | None) -> tuple[str, InlineKeyboardMarkup]:
+    enabled = preference is not None and preference.enabled_since is not None
+    status = INTERVAL_LABELS[preference.interval_hours] if enabled else "Выключены"
+    message = (
+        "⭐ <b>Персональные уведомления</b>\n\n"
+        f"Сейчас — <b>{status}</b>.\n\n"
+        "Бот сообщит, когда товар из вашей подборки появится в наличии на одном из складов. "
+        "Подборка учитывает ваши закупки и вид бизнеса.\n\n"
+        "Выбор частоты включает персональные уведомления. Подписками на отдельные товары можно управлять в «Моих подписках»."
+    )
+    buttons = [[InlineKeyboardButton(
+        text=("✓ " if enabled and preference.interval_hours == hours else "") + label,
+        callback_data=f"ux:alert:{hours}",
+    )] for hours, label in INTERVAL_LABELS.items()]
+    if enabled:
+        buttons.append([InlineKeyboardButton(text="🔕 Выключить", callback_data="ux:alert:off")])
+    buttons.append([InlineKeyboardButton(text="◀️ К подборке", callback_data="ux:business:1")])
+    return message, InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+@router.callback_query(F.data.in_({"ux:alert:open", "ux:alert:24", "ux:alert:72", "ux:alert:off"}))
+async def personal_alert_settings(callback: CallbackQuery) -> None:
+    if not _private_callback(callback):
+        await callback.answer("Настройки доступны в личном чате", show_alert=True)
+        return
+    action = callback.data.rsplit(":", 1)[1]
+    try:
+        async with async_session_factory.begin() as session:
+            client = await require_active_client(session, callback.from_user.id)
+            if action == "open":
+                preference = await session.get(PersonalStockPreference, client.id)
+            else:
+                preference = await save_preference(session, client.id, None if action == "off" else int(action))
+            message, keyboard = _personal_alert_view(preference)
+    except SubscriptionAccessError:
+        await callback.answer("Сначала подтвердите регистрацию: /start", show_alert=True)
+        return
+    except ProgrammingError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "42P01":
+            raise
+        await callback.answer("Настройки появятся после обновления бота", show_alert=True)
+        return
+    await callback.answer()
+    # Открытие настроек из уведомления оставляет товар и кнопку карточки в исходном сообщении.
+    if action == "open":
+        await callback.message.answer(message, parse_mode="HTML", reply_markup=keyboard)
+    else:
+        await _edit(callback, message, keyboard)
 
 
 async def _show_help(message: Message) -> None:

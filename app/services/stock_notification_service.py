@@ -11,7 +11,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,9 +21,11 @@ from app.models.client import Client
 from app.models.stock import StockItem
 from app.models.stock_notification import StockNotification
 from app.models.stock_subscription import StockSubscription
+from app.models.personal_stock_preference import PersonalStockPreference
 from app.models.stock_warehouse import (
     WAREHOUSE_NAMES, WarehouseStockEvent, WarehouseStockItem,
 )
+from app.services.personal_stock_service import DEMO_EVENT_TYPE, current_personal_match, may_contact
 
 logger = logging.getLogger(__name__)
 EVENT_TTL_HOURS = 24
@@ -113,6 +116,7 @@ async def claim_delivery(
     allowed_telegram_ids: frozenset[int],
     *,
     now: datetime | None = None,
+    demo_notification_id: int | None = None,
 ) -> tuple[int, str] | None:
     """Не забирает задачи клиентов вне тестового allowlist.
 
@@ -122,9 +126,9 @@ async def claim_delivery(
     if not allowed_telegram_ids:
         raise ValueError("Пустой список разрешённых Telegram ID")
     now = now or datetime.now(timezone.utc)
-    # Если процесс погиб на последней попытке, lease истечёт, но retries уже
-    # исчерпаны. Переводим такие задачи в конечное состояние без отправки.
-    await session.execute(
+    # У персонального сообщения с истёкшей блокировкой исход мог быть неизвестен.
+    # У подписок сохраняем прежнее число попыток.
+    cleanup = (
         update(StockNotification)
         .where(
             StockNotification.client_id.in_(
@@ -132,16 +136,20 @@ async def claim_delivery(
             ),
             StockNotification.status == "sending",
             StockNotification.locked_until < now,
-            StockNotification.attempts >= MAX_ATTEMPTS,
+            or_(StockNotification.attempts >= MAX_ATTEMPTS, StockNotification.source == "personal"),
         )
         .values(
             status="skipped", lock_token=None, locked_until=None,
             last_error="Срок последней попытки истёк; требуется ручная проверка",
         )
     )
+    if demo_notification_id is not None:
+        cleanup = cleanup.where(StockNotification.id == demo_notification_id)
+    await session.execute(cleanup)
     ready = or_(
         and_(StockNotification.status.in_(("pending", "failed")), StockNotification.next_attempt_at <= now),
-        and_(StockNotification.status == "sending", StockNotification.locked_until < now),
+        and_(StockNotification.source == "subscription", StockNotification.status == "sending",
+             StockNotification.locked_until < now),
     )
     stmt = (
         select(StockNotification)
@@ -155,6 +163,18 @@ async def claim_delivery(
         .limit(1)
         .with_for_update(of=StockNotification, skip_locked=True)
     )
+    if demo_notification_id is not None:
+        stmt = stmt.where(
+            StockNotification.id == demo_notification_id,
+            StockNotification.source == "personal",
+            exists().where(WarehouseStockEvent.id == StockNotification.event_id,
+                           WarehouseStockEvent.event_type == DEMO_EVENT_TYPE),
+        )
+    else:
+        stmt = stmt.where(exists().where(
+            WarehouseStockEvent.id == StockNotification.event_id,
+            WarehouseStockEvent.event_type != DEMO_EVENT_TYPE,
+        ))
     record = (await session.scalars(stmt)).first()
     if record is None:
         return None
@@ -258,6 +278,82 @@ async def mark_delivery(
     return True
 
 
+async def deliver_personal(
+    bot, session_factory, notification_id: int, token: str, allowed_ids: frozenset[int], min_event_id: int,
+    *, demo: bool = False,
+) -> str:
+    """Резервируем интервал до запроса. Персональное сообщение с неизвестным исходом не повторяется."""
+    async with session_factory.begin() as session:
+        job = await session.get(StockNotification, notification_id)
+        event = await session.get(WarehouseStockEvent, job.event_id) if job is not None else None
+        pref = await session.get(PersonalStockPreference, job.client_id, with_for_update=True) if job is not None else None
+        client = await session.get(Client, job.client_id, with_for_update=True) if job is not None else None
+        now = datetime.now(timezone.utc)
+        if (
+            job is None or job.status != "sending" or job.lock_token != token or job.locked_until <= now
+            or event is None or client is None or pref is None
+            or client.registration_status != "active" or client.telegram_id not in allowed_ids
+            or event.id <= min_event_id or event.event_type != (DEMO_EVENT_TYPE if demo else "became_available")
+            or event.quantity_before > 0 or event.quantity_after <= 0
+            or not now - timedelta(hours=EVENT_TTL_HOURS) <= event.detected_at <= now
+            or not may_contact(pref, event.detected_at, now)
+        ):
+            await mark_delivery(session, notification_id, token, "skipped",
+                                error="Согласие, частота, клиент или событие больше не актуальны")
+            return "skipped"
+        match = await current_personal_match(session, client, event, now)
+        if match is None:
+            await mark_delivery(session, notification_id, token, "skipped",
+                                error="Нет свежего остатка или товар больше не в подборке")
+            return "skipped"
+        pref.last_contact_at = now
+        enabled_since = pref.enabled_since
+        interval_hours = pref.interval_hours
+        client_id = client.id
+
+    async with session_factory.begin() as session:
+        # Пока выполняется короткий запрос Telegram, изменение согласия ждёт эту блокировку.
+        pref = await session.get(PersonalStockPreference, client_id, with_for_update=True)
+        job = await session.get(StockNotification, notification_id, with_for_update=True)
+        client = await session.get(Client, client_id, with_for_update=True)
+        event = await session.get(WarehouseStockEvent, job.event_id) if job is not None else None
+        now = datetime.now(timezone.utc)
+        if (
+            pref is None or pref.enabled_since != enabled_since or pref.interval_hours != interval_hours or client is None
+            or client.registration_status != "active" or client.telegram_id not in allowed_ids
+            or job is None or job.status != "sending" or job.lock_token != token or job.locked_until <= now
+            or event is None or event.detected_at < now - timedelta(hours=EVENT_TTL_HOURS)
+        ):
+            await mark_delivery(session, notification_id, token, "skipped", error="Условия изменились перед отправкой")
+            return "skipped"
+        match = await current_personal_match(session, client, event, now)
+        if match is None:
+            await mark_delivery(session, notification_id, token, "skipped",
+                                error="Нет свежего остатка или товар больше не в подборке")
+            return "skipped"
+        warehouse = "Образцовый 2 ФЕНИКС" if event.warehouse_code == "sample" else WAREHOUSE_NAMES[event.warehouse_code]
+        message = (
+            f"⭐ Снова в наличии для вашего бизнеса\n\n{match.product.name}\n"
+            f"📍 {warehouse}\n"
+            f"Свободный остаток: {quantity_text(match.product.stocks[event.warehouse_code])} "
+            f"{match.product.unit or 'ед. учёта'}\n\n{match.reason}"
+        )
+        if demo:
+            message = "🧪 ТЕСТ ЕЦЗ · имитация события наличия\n\n" + message
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="📦 Открыть товар", callback_data=f"ux:bitem:{event.moysklad_id}:1")],
+            [InlineKeyboardButton(text="⚙️ Настроить уведомления", callback_data="ux:alert:open")],
+        ])
+        try:
+            await bot.send_message(chat_id=client.telegram_id, text=message, parse_mode=None,
+                                   reply_markup=keyboard, request_timeout=10)
+        except (TelegramAPIError, TimeoutError, OSError) as exc:
+            await mark_delivery(session, notification_id, token, "skipped", error=type(exc).__name__)
+            return "skipped"
+        await mark_delivery(session, notification_id, token, "sent")
+        return "sent"
+
+
 async def deliver_one(
     bot, session_factory, allowed_telegram_ids: frozenset[int], *, min_event_id: int = 0
 ) -> str | None:
@@ -269,7 +365,13 @@ async def deliver_one(
         return None
     notification_id, token = claimed
     async with session_factory() as session:
-        payload = await delivery_payload(session, notification_id, token, min_event_id=min_event_id)
+        source = await session.scalar(select(StockNotification.source).where(
+            StockNotification.id == notification_id, StockNotification.lock_token == token,
+        ))
+        if source != "personal":
+            payload = await delivery_payload(session, notification_id, token, min_event_id=min_event_id)
+    if source == "personal":
+        return await deliver_personal(bot, session_factory, notification_id, token, allowed_telegram_ids, min_event_id)
     if payload is None:
         result, error, wait = "skipped", "Клиент/подписка/остаток/событие больше не актуальны", None
     elif payload.telegram_id not in allowed_telegram_ids:

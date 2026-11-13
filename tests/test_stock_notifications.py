@@ -205,6 +205,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         bot = Mock(send_message=AsyncMock())
         factory = MagicMock()
         factory.return_value.__aenter__.return_value = MagicMock()
+        factory.return_value.__aenter__.return_value.scalar = AsyncMock(return_value="subscription")
         with (patch.object(service, "claim_delivery", new_callable=AsyncMock, return_value=(99, "t")),
               patch.object(service, "delivery_payload", new_callable=AsyncMock, return_value=fake_delivery(telegram_id=123)),
               patch.object(service, "mark_delivery", new_callable=AsyncMock, return_value=True) as mark):

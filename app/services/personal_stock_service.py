@@ -1,0 +1,153 @@
+"""Настройки и подбор персональных уведомлений по свежим складским событиям."""
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import exists, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.client import Client
+from app.models.personal_stock_preference import PersonalStockPreference
+from app.models.stock_notification import StockNotification
+from app.models.stock_subscription import StockSubscription
+from app.models.stock_warehouse import WarehouseStockEvent
+from app.services.purchase_history_service import MSK
+from app.services.purchase_profile_service import (
+    CatalogItem, PurchaseProfileAccessError, Recommendation, load_catalog, load_purchase_profile,
+)
+
+INTERVAL_LABELS = {24: "Не чаще раза в сутки", 72: "Не чаще раза в 3 дня"}
+STOCK_FRESHNESS = timedelta(minutes=30)
+PROFILE_LIMIT = 20
+DEMO_EVENT_TYPE = "personal_demo"
+
+
+async def save_preference(
+    session: AsyncSession, client_id: int, interval: int | None,
+) -> PersonalStockPreference:
+    if interval is not None and interval not in INTERVAL_LABELS:
+        raise ValueError("Выберите доступную частоту уведомлений")
+    # Сериализуем выбор клиента с резервированием отправки.
+    await session.execute(insert(PersonalStockPreference).values(client_id=client_id, interval_hours=24)
+                          .on_conflict_do_nothing(index_elements=[PersonalStockPreference.client_id]))
+    pref = await session.get(PersonalStockPreference, client_id, with_for_update=True)
+    if interval is None:
+        pref.enabled_since = None
+    else:
+        pref.interval_hours = interval
+        if pref.enabled_since is None:
+            pref.enabled_since = datetime.now(timezone.utc)
+    return pref
+
+
+def may_contact(pref: PersonalStockPreference, event_time: datetime, now: datetime) -> bool:
+    return (
+        pref.enabled_since is not None and pref.enabled_since <= event_time
+        and (pref.last_contact_at is None or now >= pref.last_contact_at + timedelta(hours=pref.interval_hours))
+    )
+
+
+def fresh_stock(product: CatalogItem, code: str, stamps: dict[str, datetime], now: datetime) -> bool:
+    stamp = stamps.get(code)
+    return stamp is not None and timedelta(0) <= now - stamp <= STOCK_FRESHNESS and product.stocks.get(code, 0) > 0
+
+
+def manual_subscription(client_id, event):
+    return exists().where(
+        StockSubscription.client_id == client_id,
+        StockSubscription.moysklad_id == event.moysklad_id,
+        StockSubscription.warehouse_code == event.warehouse_code,
+    )
+
+
+@dataclass(frozen=True)
+class PersonalCandidate:
+    event_id: int
+    client_id: int
+    product_name: str
+    warehouse_code: str
+    reason: str
+
+
+async def personal_candidates(
+    session: AsyncSession, allowed_ids: frozenset[int], *, min_event_id: int,
+    now: datetime, cutoff: datetime, demo_event_id: int | None = None,
+) -> list[PersonalCandidate]:
+    event = WarehouseStockEvent
+    pref = PersonalStockPreference
+    job = StockNotification
+    eligible_clients = (await session.scalars(
+        select(pref).join(Client, Client.id == pref.client_id).where(
+            Client.registration_status == "active", Client.telegram_id.in_(allowed_ids),
+            pref.enabled_since.is_not(None),
+            ~exists().where(job.client_id == pref.client_id, job.source == "personal",
+                            job.status.in_(("pending", "sending"))),
+        ).order_by(pref.client_id)
+    )).all()
+    if not eligible_clients:
+        return []
+    event_filter = (event.event_type == "became_available" if demo_event_id is None
+                    else (event.event_type == DEMO_EVENT_TYPE) & (event.id == demo_event_id))
+    events = (await session.scalars(
+        select(event).where(
+            event.id > min_event_id, event.detected_at >= cutoff, event.detected_at <= now,
+            event_filter, event.quantity_before <= 0, event.quantity_after > 0,
+        ).order_by(event.detected_at.desc(), event.id.desc())
+    )).all()
+    if not events:
+        return []
+    catalog, stamps = await load_catalog(session)
+    events = [row for row in events if row.moysklad_id in catalog
+              and fresh_stock(catalog[row.moysklad_id], row.warehouse_code, stamps, now)]
+    if not events:
+        return []
+    result = []
+    for preference in eligible_clients:
+        matching = (await session.scalars(select(event.id).where(
+            event.id.in_([row.id for row in events]),
+            ~manual_subscription(preference.client_id, event),
+            ~exists().where(job.client_id == preference.client_id, job.event_id == event.id),
+        ))).all()
+        remaining = set(matching)
+        by_product = {}
+        for row in events:
+            if row.id in remaining and may_contact(preference, row.detected_at, now):
+                by_product.setdefault(row.moysklad_id, row)
+        if not by_product:
+            continue
+        try:
+            profile = await load_purchase_profile(session, preference.client_id, today=now.astimezone(MSK).date(),
+                                                  limit=PROFILE_LIMIT, catalog_snapshot=(catalog, stamps))
+        except PurchaseProfileAccessError:
+            continue
+        recommendation = next((item for item in profile.recommendations if item.product.item_id in by_product), None)
+        if recommendation is not None:
+            match = by_product[recommendation.product.item_id]
+            result.append(PersonalCandidate(match.id, preference.client_id, recommendation.product.name,
+                                            match.warehouse_code, recommendation.reason))
+    return result
+
+
+async def enqueue_personal(
+    session: AsyncSession, allowed_ids: frozenset[int], *, min_event_id: int,
+    now: datetime, cutoff: datetime, demo_event_id: int | None = None,
+) -> int:
+    candidates = await personal_candidates(
+        session, allowed_ids, min_event_id=min_event_id, now=now, cutoff=cutoff, demo_event_id=demo_event_id,
+    )
+    if not candidates:
+        return 0
+    stmt = insert(StockNotification).values([
+        {"event_id": row.event_id, "client_id": row.client_id, "source": "personal"} for row in candidates
+    ]).on_conflict_do_nothing().returning(StockNotification.id)
+    return len((await session.scalars(stmt)).all())
+
+
+async def current_personal_match(
+    session: AsyncSession, client: Client, event: WarehouseStockEvent, now: datetime,
+) -> Recommendation | None:
+    if await session.scalar(select(manual_subscription(client.id, event))):
+        return None
+    profile = await load_purchase_profile(session, client.id, today=now.astimezone(MSK).date(), limit=PROFILE_LIMIT)
+    return next((item for item in profile.recommendations if item.product.item_id == event.moysklad_id
+                 and fresh_stock(item.product, event.warehouse_code, profile.warehouse_snapshots, now)), None)

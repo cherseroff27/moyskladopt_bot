@@ -128,19 +128,42 @@ async def main(args) -> None:
     from app.core.config import settings
     from app.db.database import async_session_factory, engine
     from app.services.stock_notification_service import (
-        count_queue, deliver_one, enqueue_new_availability,
+        EVENT_TTL_HOURS, count_queue, deliver_one, enqueue_new_availability,
     )
+    from app.services.personal_stock_service import enqueue_personal, personal_candidates
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import text
     try:
         await verify_database()
         await verify_watermark_not_ahead(min_event_id)
         print(f"[NOTIFY] Точка отсчёта: события с ID > {min_event_id}")
         print(f"[NOTIFY] Разрешённые Telegram ID: {', '.join(map(str, sorted(allowed)))}")
         print("[NOTIFY] МойСклад: отключён. К событиям общего отчёта доступ не используется")
+        async with async_session_factory() as session:
+            ready = await session.scalar(text(
+                "SELECT to_regclass('public.personal_stock_preferences') IS NOT NULL "
+                "AND EXISTS (SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'stock_notifications' AND column_name = 'source')"
+            ))
+        if not ready:
+            raise RuntimeError("Обновите схему: python apply_personal_stock_notifications.py --apply")
+        now = datetime.now(timezone.utc)
+        parameters = dict(min_event_id=min_event_id, now=now, cutoff=now - timedelta(hours=EVENT_TTL_HOURS))
+        if args.preview_personal:
+            async with async_session_factory.begin() as session:
+                await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                candidates = await personal_candidates(session, allowed, **parameters)
+            print(f"[NOTIFY] Персональных кандидатов: {len(candidates)}")
+            for row in candidates:
+                print(f"[NOTIFY] Клиент #{row.client_id}, событие #{row.event_id}, "
+                      f"{row.warehouse_code}: {row.product_name} · {row.reason}")
         if args.prepare:
             async with async_session_factory() as session:
                 async with session.begin():
                     created = await enqueue_new_availability(session, min_event_id=min_event_id)
+                    personal = await enqueue_personal(session, allowed, **parameters)
             print(f"[NOTIFY] Новых заданий в очереди: {created}")
+            print(f"[NOTIFY] Персональных заданий: {personal}")
         if args.send or args.test_send is not None:
             bot = await bot_preflight(settings.bot_token)
             try:
@@ -175,6 +198,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Тестовая адресная доставка складских уведомлений")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--prepare", action="store_true", help="Сформировать очередь без отправки")
+    actions.add_argument("--preview-personal", action="store_true", help="Показать кандидатов без записи и Telegram")
     actions.add_argument("--send", action="store_true", help="Отправить задачи ТОЛЬКО разрешённым тестовым ID")
     actions.add_argument("--test-send", type=int, metavar="TELEGRAM_ID", help="Проверить Telegram-доставку")
     parser.add_argument("--limit", type=int, default=5, help="Максимум отправок за один запуск (1–5)")
