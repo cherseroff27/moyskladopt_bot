@@ -1,7 +1,7 @@
 """Профиль закупок и объяснимый подбор по локальной истории и каталогу."""
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -22,6 +22,10 @@ WINDOWS = (30, 90, 180)
 REGULAR_CLIENT_DAYS = 4
 REGULAR_ITEM_DAYS = 2
 ZERO = Decimal(0)
+
+
+class PurchaseProfileAccessError(RuntimeError):
+    """Профиль запрошен для неактивного или отсутствующего клиента."""
 
 
 @dataclass(frozen=True)
@@ -223,16 +227,21 @@ def build_profile(
     )
 
 
-async def load_catalog(session: AsyncSession) -> tuple[dict[str, CatalogItem], dict[str, datetime]]:
+async def load_catalog(
+    session: AsyncSession, *, item_id: str | None = None,
+) -> tuple[dict[str, CatalogItem], dict[str, datetime]]:
     states = (await session.scalars(select(WarehouseStockSyncState))).all()
     stamps = {row.warehouse_code: row.last_completed_at for row in states
               if row.warehouse_code in WAREHOUSE_CODES and row.completed_runs > 0 and row.last_completed_at}
-    rows = (await session.execute(
+    query = (
         select(StockItem.moysklad_id, StockItem.name, StockUnit.unit_name,
                WarehouseStockItem.warehouse_code, WarehouseStockItem.free_on_hand, WarehouseStockItem.last_seen_at)
         .outerjoin(StockUnit, StockUnit.moysklad_id == StockItem.moysklad_id)
         .outerjoin(WarehouseStockItem, WarehouseStockItem.moysklad_id == StockItem.moysklad_id)
-    )).all()
+    )
+    if item_id is not None:
+        query = query.where(StockItem.moysklad_id == item_id)
+    rows = (await session.execute(query)).all()
     catalog: dict[str, CatalogItem] = {}
     for item_id, name, unit, code, stock, last_seen in rows:
         if item_id not in catalog:
@@ -261,7 +270,7 @@ async def load_purchase_profile(
         .where(Client.id == client_id, Client.registration_status == "active")
     )).all()
     if not rows:
-        raise RuntimeError("Профиль доступен только для активного клиента")
+        raise PurchaseProfileAccessError("Профиль доступен только для активного клиента")
     business_type, counterparty_id, snapshot, _ = rows[0]
     period = None
     if not counterparty_id:

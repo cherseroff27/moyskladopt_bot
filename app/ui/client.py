@@ -14,15 +14,20 @@ BTN_APP = "📲 Приложение ЕЦЗ"
 BTN_HELP = "❓ Помощь"
 BTN_REQUEST = "🛒 Заявка на поставку"
 BTN_MY_REQUESTS = "📋 Мои заявки"
+BTN_BUSINESS = "⭐ Для вашего бизнеса"
 BTN_ADMIN_REQUESTS = "🗂 Заявки клиентов"
 
-MENU_LABELS = frozenset({BTN_SEARCH, BTN_SUBSCRIPTIONS, BTN_WAREHOUSES, BTN_PROFILE, BTN_APP, BTN_HELP, BTN_REQUEST, BTN_MY_REQUESTS})
+MENU_LABELS = frozenset({
+    BTN_SEARCH, BTN_SUBSCRIPTIONS, BTN_WAREHOUSES, BTN_PROFILE, BTN_APP,
+    BTN_HELP, BTN_REQUEST, BTN_MY_REQUESTS, BTN_BUSINESS,
+})
 
 
 def main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=BTN_SEARCH), KeyboardButton(text=BTN_SUBSCRIPTIONS)],
+            [KeyboardButton(text=BTN_BUSINESS)],
             [KeyboardButton(text=BTN_REQUEST), KeyboardButton(text=BTN_MY_REQUESTS)],
             [KeyboardButton(text=BTN_WAREHOUSES), KeyboardButton(text=BTN_PROFILE)],
             [KeyboardButton(text=BTN_APP), KeyboardButton(text=BTN_HELP)],

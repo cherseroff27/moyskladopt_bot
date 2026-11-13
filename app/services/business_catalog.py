@@ -11,23 +11,28 @@ def catalog_words(value: str) -> tuple[str, ...]:
 class Category:
     name: str
     prefixes: tuple[str, ...]
+    product_name_first: bool = False
 
     def matches(self, words: tuple[str, ...]) -> bool:
+        if self.product_name_first:
+            first_word = next((word for word in words if word.isalpha()), "")
+            return first_word.startswith(self.prefixes)
         return any(word.startswith(self.prefixes) for word in words)
 
 
 COFFEE = Category("Кофе, какао и сиропы", ("кофе", "какао", "сироп", "топпинг"))
 DAIRY = Category("Молоко и сливки", ("молок", "сливк", "сливок"))
 DESSERTS = Category("Десерты", ("чизкейк", "круассан", "маффин", "пирожн", "десерт"))
-DRINKWARE = Category("Стаканы и крышки", ("стакан", "крышк"))
+DRINKWARE = Category("Стаканы и крышки для стаканов", ("стакан",))
 BAKING = Category("Мука, дрожжи и смеси", ("мука", "муки", "дрожж", "разрыхлител"))
 FILLINGS = Category("Начинки и кондитерские ингредиенты", ("начинк", "глазур", "шоколад", "повидло", "джем"))
 FROZEN = Category("Полуфабрикаты и гарниры", ("наггетс", "нагетс", "фри", "крылыш", "котлет", "пельмен"))
 BUNS = Category("Булочки, тортильи и лаваш", ("булк", "булоч", "бриош", "тортил", "лаваш"))
-SAUCES = Category("Соусы и заправки", ("соус", "майонез", "кетчуп", "горчиц"))
-PACKAGING = Category("Упаковка для еды", ("контейнер", "ланч", "салатник", "крафт"))
+SAUCES = Category("Соусы и заправки", ("соус", "майонез", "кетчуп", "горчиц", "заправк"), product_name_first=True)
+PACKAGING = Category("Упаковка для еды", ("контейнер", "ланчбокс", "ланч", "салатник", "коробк", "упаковк"),
+                     product_name_first=True)
 GROCERY = Category("Бакалея и консервация", ("круп", "рис", "макарон", "консерв", "маслин", "горох", "горошек"))
-MEAT_FISH = Category("Мясо, рыба и морепродукты", ("куриц", "филе", "говядин", "кревет", "мидии", "лосос"))
+MEAT_FISH = Category("Мясо, рыба и морепродукты", ("куриц", "филе", "говядин", "кревет", "мидии", "лосос", "горбуш"))
 
 # В анкетах встречаются русские подписи кнопок и ранее введённые значения.
 BUSINESS_RULES = (

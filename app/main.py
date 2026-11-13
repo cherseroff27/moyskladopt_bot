@@ -52,6 +52,7 @@ async def main():
                 BotCommand(command="menu", description="Главное меню ЕЦЗ"),
                 BotCommand(command="find", description="Поиск по каталогу"),
                 BotCommand(command="subscriptions", description="Мои подписки"),
+                BotCommand(command="business", description="Подборка для вашего бизнеса"),
                 BotCommand(command="status", description="Статус регистрации"),
                 BotCommand(command="request", description="Заявка на следующую поставку"),
                 BotCommand(command="my_requests", description="Мои заявки"),
