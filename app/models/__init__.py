@@ -11,3 +11,4 @@ from app.models.supply_request import SupplyRequest, SupplyRequestHistory
 
 from app.models.purchase_history import PurchaseHistoryLine, PurchaseHistorySyncState
 from app.models.personal_stock_preference import PersonalStockPreference
+from app.models.stock_arrival import StockArrivalDocument, StockArrivalItem

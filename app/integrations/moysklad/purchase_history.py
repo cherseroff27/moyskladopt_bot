@@ -75,19 +75,8 @@ async def _pages(path: str, params: dict, *, max_rows: int, page_size: int) -> l
         raise ValueError("Недопустимый лимит страниц")
     result: list[dict] = []
     offset = 0
+    expected_size: int | None = None
     while True:
-        if offset >= max_rows:
-            # Отдельным запросом выясним, есть ли дополнительные строки.
-            payload = await _get_json(path, {**params, "limit": 1, "offset": offset})
-            meta = payload.get("meta", {})
-            if (isinstance(meta, dict) and isinstance(meta.get("size"), int)
-                    and meta["size"] <= offset):
-                break
-            if isinstance(meta, dict) and isinstance(meta.get("size"), int):
-                if meta["size"] > offset:
-                    raise RuntimeError("Лимит документов/позиций достигнут: снимок неполный, запись запрещена")
-                break
-            raise RuntimeError("Ответ API не подтверждает полноту данных на границе лимита")
         count = min(page_size, max_rows - offset)
         payload = await _get_json(path, {**params, "limit": count, "offset": offset})
         rows = payload.get("rows")
@@ -97,8 +86,13 @@ async def _pages(path: str, params: dict, *, max_rows: int, page_size: int) -> l
         if not all(isinstance(row, dict) for row in rows):
             raise ValueError("Некорректный элемент страницы МойСклад")
         size = meta.get("size")
-        if not isinstance(size, int) or size < 0:
+        if type(size) is not int or size < 0:
             raise ValueError("Отсутствует достоверный meta.size: не можем проверить полноту")
+        if size > max_rows:
+            raise RuntimeError("Лимит документов/позиций достигнут: снимок неполный, запись запрещена")
+        if expected_size is not None and size != expected_size:
+            raise ValueError("Размер списка МойСклад изменился между страницами. Повторите загрузку.")
+        expected_size = size
         if len(rows) > count or offset + len(rows) > size:
             raise ValueError("Нарушен размер страницы МойСклад")
         if offset < size and not rows:

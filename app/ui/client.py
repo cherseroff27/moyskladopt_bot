@@ -62,9 +62,9 @@ def verified_app_url(raw_url: str | None) -> str | None:
         return None
 
 
-def app_keyboard(app_url: str | None) -> InlineKeyboardMarkup:
+def app_keyboard(app_url_android: str | None) -> InlineKeyboardMarkup:
     rows = []
-    if verified_app_url(app_url):
-        rows.append([InlineKeyboardButton(text="📲 Открыть приложение", url=app_url)])
+    if verified_app_url(app_url_android):
+        rows.append([InlineKeyboardButton(text="📲 Открыть приложение", url=app_url_android)])
     rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
