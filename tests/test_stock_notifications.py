@@ -4,12 +4,21 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from uuid import uuid4
 
 from sqlalchemy import CheckConstraint, UniqueConstraint
 from sqlalchemy.dialects import postgresql
 
+from app.db.database import async_session_factory, engine
+from app.models.client import Client
+from app.models.stock import StockItem
 from app.models.stock_notification import StockNotification
+from app.models.stock_subscription import StockSubscription
+from app.models.stock_warehouse import (
+    RESTOCK_EVENT, WarehouseStockEvent, WarehouseStockItem, WarehouseStockSyncState,
+)
 from app.services import stock_notification_service as service
+from tests.db_safety import assert_test_database
 
 NOW = datetime(2026, 11, 2, 8, 30, tzinfo=timezone.utc)
 
@@ -131,6 +140,7 @@ class PayloadTests(unittest.IsolatedAsyncioTestCase):
         result = await service.delivery_payload(s, 99, "t", now=NOW)
         self.assertEqual(result.telegram_id, 919216205)
         self.assertEqual(result.warehouse_code, "main")
+        self.assertEqual(result.item_id, "p1")
 
     async def test_16_no_active_client(self):
         s = fake_session(first=self.rows(status="rejected"), scalar=1)
@@ -154,6 +164,55 @@ class PayloadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_21_no_job(self):
         self.assertIsNone(await service.delivery_payload(fake_session(), 99, "t", now=NOW))
+
+
+class WarehouseFreshnessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_payload_checks_current_snapshot_for_the_event_warehouse(self):
+        assert_test_database(engine)
+        try:
+            async with async_session_factory() as session:
+                item_id = str(uuid4())
+                telegram_id = 8_000_000_000_000 + uuid4().int % 1_000_000_000_000
+                client = Client(telegram_id=telegram_id, registration_status="active")
+                session.add_all([
+                    client,
+                    StockItem(moysklad_id=item_id, name="Тестовый товар", stock=5, reserve=0, free_on_hand=5),
+                ])
+                await session.flush()
+                event = WarehouseStockEvent(moysklad_id=item_id, warehouse_code="sample",
+                                            event_type=RESTOCK_EVENT, quantity_before=0, quantity_after=5,
+                                            detected_at=NOW - timedelta(minutes=5))
+                stock = WarehouseStockItem(moysklad_id=item_id, warehouse_code="sample", stock=5, reserve=0,
+                                           free_on_hand=5, last_seen_at=NOW - timedelta(minutes=31))
+                session.add_all([
+                    event, stock,
+                    StockSubscription(client_id=client.id, moysklad_id=item_id, warehouse_code="sample",
+                                      created_at=NOW - timedelta(hours=1)),
+                ])
+                await session.flush()
+                job = StockNotification(event_id=event.id, client_id=client.id, status="sending", lock_token="test")
+                session.add(job)
+                sample = await session.get(WarehouseStockSyncState, "sample")
+                if sample is None:
+                    sample = WarehouseStockSyncState(warehouse_code="sample", last_item_count=1)
+                    session.add(sample)
+                sample.completed_runs = 1
+                sample.last_completed_at = stock.last_seen_at
+                await session.flush()
+
+                self.assertIsNone(await service.delivery_payload(session, job.id, "test", now=NOW))
+
+                sample.last_completed_at = NOW - timedelta(minutes=10)
+                await session.flush()
+                self.assertIsNone(await service.delivery_payload(session, job.id, "test", now=NOW))
+
+                stock.last_seen_at = sample.last_completed_at
+                await session.flush()
+                payload = await service.delivery_payload(session, job.id, "test", now=NOW)
+                self.assertEqual(payload.quantity, Decimal(5))
+                self.assertEqual(payload.warehouse_code, "sample")
+        finally:
+            await engine.dispose()
 
 
 class MarkTests(unittest.IsolatedAsyncioTestCase):
@@ -212,6 +271,27 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await service.deliver_one(bot, factory, frozenset({919216205})), "skipped")
             bot.send_message.assert_not_awaited()
             self.assertEqual(mark.await_args.args[3], "skipped")
+
+    async def test_subscription_restock_opens_product_and_app(self):
+        bot = Mock(send_message=AsyncMock())
+        factory = MagicMock()
+        session = MagicMock()
+        session.scalar = AsyncMock(return_value="subscription")
+        factory.return_value.__aenter__.return_value = session
+        payload = fake_delivery(item_id="f325caf9-20b0-11ee-0a80-13e3000ff1d2")
+        app_url = "https://example.org/app"
+        ios_url = "https://example.org/ios"
+        with (patch.object(service, "claim_delivery", new_callable=AsyncMock, return_value=(99, "t")),
+              patch.object(service, "delivery_payload", new_callable=AsyncMock, return_value=payload),
+              patch.object(service, "mark_delivery", new_callable=AsyncMock, return_value=True)):
+            self.assertEqual(await service.deliver_one(
+                bot, factory, frozenset({payload.telegram_id}), app_url=app_url, app_url_ios=ios_url,
+            ), "sent")
+        rows = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(rows[0][0].callback_data, f"ux:litem:{payload.item_id}")
+        self.assertEqual(rows[1][0].url, app_url)
+        self.assertEqual(rows[2][0].url, ios_url)
+        self.assertEqual(rows[3][0].callback_data, f"rq:new:{payload.item_id}")
 
 
 if __name__ == "__main__":

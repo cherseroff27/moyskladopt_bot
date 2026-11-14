@@ -29,22 +29,22 @@ from app.services.personal_stock_service import INTERVAL_LABELS, STOCK_FRESHNESS
 from app.services.stock_units_service import get_unit_labels, format_stock_unit
 from app.models.stock_subscription import StockSubscription
 from app.models.stock_warehouse import WAREHOUSE_CODES, WarehouseStockSyncState
-from app.services.purchase_history_service import MSK
 from app.services.purchase_profile_service import (
     CatalogItem, PurchaseProfile, PurchaseProfileAccessError, load_catalog, load_purchase_profile,
 )
 from app.services.stock_subscription_service import (
     LIST_LIMIT, SubscriptionAccessError, add_subscription, clean_search_term,
-    display_quantity, find_items, get_warehouse_quantities, list_subscriptions,
+    find_items, get_warehouse_quantities, list_subscriptions,
     parse_stock_id, remove_subscription, require_active_client,
     warehouse_snapshot_ready, validate_warehouse,
 )
 from app.states.catalog import CatalogStates
 from app.ui.client import (
-    BTN_APP, BTN_BUSINESS, BTN_HELP, BTN_PROFILE, BTN_SEARCH, BTN_SUBSCRIPTIONS,
-    BTN_WAREHOUSES, MENU_LABELS, app_keyboard, main_keyboard,
-    navigation_keyboard, verified_app_url,
+    BTN_APP_ANDROID, BTN_APP_IOS, BTN_BUSINESS, BTN_HELP, BTN_PROFILE,
+    BTN_SEARCH, BTN_SUBSCRIPTIONS, BTN_WAREHOUSES, MENU_INPUTS, app_keyboard,
+    app_link_rows, main_keyboard, navigation_keyboard,
 )
+from app.ui.formatting import format_msk, format_quantity
 
 router = Router()
 DISPLAY_WAREHOUSE_NAMES = {"main": "Основной склад", "sample": "Образцовый 2 ФЕНИКС"}
@@ -90,7 +90,7 @@ def _freshness(states: list[WarehouseStockSyncState], now: datetime | None = Non
         return "⚠️ Нет завершённой синхронизации", False
     # Приоритет у самой старой успешной синхронизации из двух складов.
     stamp = min(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc) for stamp in stamps)
-    text = f"Обновлено: {stamp.astimezone(timezone.utc):%d.%m.%Y %H:%M} UTC"
+    text = f"Обновлено: {format_msk(stamp)}"
     fresh = timedelta(0) <= now - stamp <= FRESHNESS_LIMIT
     if not fresh:
         text = "⚠️ Данные могут быть устаревшими. " + text
@@ -232,8 +232,8 @@ async def _show_search(target: Message | CallbackQuery, state: FSMContext, query
     else:
         previews = []
         for i, item in enumerate(items, 1):
-            main = display_quantity(values.get((item.moysklad_id, "main"), Decimal(0)))
-            sample = display_quantity(values.get((item.moysklad_id, "sample"), Decimal(0)))
+            main = format_quantity(values.get((item.moysklad_id, "main"), Decimal(0)))
+            sample = format_quantity(values.get((item.moysklad_id, "sample"), Decimal(0)))
             unit = _safe(format_stock_unit(units.get(item.moysklad_id)))
             previews.append(
                 f"<b>{(page-1)*PAGE_SIZE+i}. {_safe(_short(item.name, 105))}</b>\n"
@@ -299,7 +299,7 @@ async def command_business(message: Message, state: FSMContext) -> None:
 async def enter_search_query(message: Message, state: FSMContext) -> None:
     if not _private_message(message):
         return
-    if message.text in MENU_LABELS:
+    if message.text in MENU_INPUTS:
         await state.set_state(None)
         await _dispatch_menu(message, state)
         return
@@ -384,7 +384,7 @@ async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: in
             if not ready:
                 label = "⌛ Нет актуального снимка"
             else:
-                label = (f"✅ {display_quantity(quantity)} {_safe(format_stock_unit(units.get(item_id)))}"
+                label = (f"✅ {format_quantity(quantity)} {_safe(format_stock_unit(units.get(item_id)))}"
                          if quantity > 0 else "❌ Нет в наличии")
             lines.append(f"• {_safe(DISPLAY_WAREHOUSE_NAMES[code])}: {label}")
         lines.append(f"\n{_safe(freshness)}")
@@ -403,9 +403,7 @@ async def _show_item(callback: CallbackQuery, item_id: str, *, business_page: in
         )]
         for code in WAREHOUSE_CODES
     ]
-    app_url = verified_app_url(getattr(settings, "ecz_app_url", None))
-    if app_url:
-        rows.append([InlineKeyboardButton(text="📲 Открыть приложение ЕЦЗ", url=app_url)])
+    rows.extend(app_link_rows(settings.ecz_app_url_android, settings.ecz_app_url_ios))
     back_text, back_data = (
         ("◀️ К результатам", "ux:back") if business_page is None
         else ("◀️ К подборке", f"ux:business:{business_page}")
@@ -502,7 +500,7 @@ async def _show_subscriptions(target: Message | CallbackQuery, page: int) -> Non
         qty = values.get((item.moysklad_id, sub.warehouse_code), Decimal(0))
         availability = (
             "⌛ Остатки загружаются" if not ready else
-            (f"✅ {display_quantity(qty)} {_safe(format_stock_unit(units.get(item.moysklad_id)))}"
+            (f"✅ {format_quantity(qty)} {_safe(format_stock_unit(units.get(item.moysklad_id)))}"
              if qty > 0 else "❌ Нет в наличии")
         )
         lines.append(
@@ -616,14 +614,17 @@ async def _show_warehouses(message: Message) -> None:
 
 
 async def _show_app(message: Message) -> None:
-    url = getattr(settings, "ecz_app_url", None)
+    keyboard = app_keyboard(
+        settings.ecz_app_url_android if message.text != BTN_APP_IOS else None,
+        settings.ecz_app_url_ios if message.text != BTN_APP_ANDROID else None,
+    )
+    platform = {BTN_APP_ANDROID: " для Android", BTN_APP_IOS: " для iOS"}.get(message.text, "")
     await message.answer(
-        "📲 <b>Приложение ЕЦЗ</b>\n\n"
-        + ("Для оформления заказа откройте приложение по кнопке ниже."
-           if verified_app_url(url) else
-           "Прямая ссылка пока не настроена администратором. "
-           "Если приложение уже установлено, откройте его обычным способом."),
-        parse_mode="HTML", reply_markup=app_keyboard(url),
+        f"📲 <b>Приложение ЕЦЗ{platform}</b>\n\n"
+        + ("Откройте страницу приложения по ссылке ниже."
+           if len(keyboard.inline_keyboard) > 1 else
+           "Ссылка для этой платформы пока недоступна."),
+        parse_mode="HTML", reply_markup=keyboard,
     )
 
 
@@ -645,14 +646,14 @@ def _business_stock_lines(product: CatalogItem, stamps: dict[str, datetime], now
         elif quantity <= 0:
             availability = "нет в наличии"
         else:
-            availability = f"{display_quantity(quantity)} {format_stock_unit(product.unit)}"
+            availability = f"{format_quantity(quantity)} {format_stock_unit(product.unit)}"
         lines.append(f"{name} — {_safe(availability)}")
     return lines
 
 
 def _business_stock_dates(stamps: dict[str, datetime]) -> list[str]:
     dates = [
-        f"{DISPLAY_WAREHOUSE_NAMES[code]} · {stamps[code].astimezone(MSK):%d.%m %H:%M} МСК"
+        f"{DISPLAY_WAREHOUSE_NAMES[code]} · {format_msk(stamps[code], with_year=False)}"
         for code in DISPLAY_WAREHOUSE_NAMES if code in stamps
     ]
     return ["", "<i>Обновление остатков</i>", *dates] if dates else []
@@ -798,7 +799,7 @@ async def _show_help(message: Message) -> None:
         "⭐ <b>Для вашего бизнеса</b> — товары по вашим закупкам и виду деятельности.\n"
         "🏬 <b>Склады</b> — информация об обновлении остатков.\n"
         "👤 <b>Мой профиль</b> — данные подтверждённой регистрации.\n"
-        "📲 <b>Приложение ЕЦЗ</b> — переход для оформления заказов.\n\n"
+        "📲 <b>ЕЦЗ для Android и iOS</b> — ссылки на приложение для оформления заказов.\n\n"
         "Покупка и резервирование товара выполняются не в этом боте, а в приложении.\n"
         "🛒 <b>Заявка на поставку</b> — заранее сообщите, что хотите купить, даже если товара пока нет.\n"
         "📋 <b>Мои заявки</b> — статус и отмена доступных заявок.\n\n"
@@ -825,7 +826,7 @@ async def _dispatch_menu(message: Message, state: FSMContext) -> None:
         elif message.text == BTN_WAREHOUSES:
             await state.set_state(None)
             await _show_warehouses(message)
-        elif message.text == BTN_APP:
+        elif message.text in (BTN_APP_ANDROID, BTN_APP_IOS):
             await state.set_state(None)
             await _show_app(message)
         elif message.text == BTN_HELP:
@@ -835,7 +836,7 @@ async def _dispatch_menu(message: Message, state: FSMContext) -> None:
         await _send_error(message)
 
 
-@router.message(StateFilter(None), F.text.in_(MENU_LABELS))
+@router.message(StateFilter(None), F.text.in_(MENU_INPUTS))
 async def menu_button(message: Message, state: FSMContext) -> None:
     if _private_message(message):
         await _dispatch_menu(message, state)

@@ -7,10 +7,11 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app.db.database import async_session_factory
 from app.models.stock_warehouse import WAREHOUSE_NAMES, WAREHOUSE_CODES
 from app.services.stock_subscription_service import (
-    LIST_LIMIT, SubscriptionAccessError, add_subscription, display_quantity, find_items,
+    LIST_LIMIT, SubscriptionAccessError, add_subscription, find_items,
     get_warehouse_quantities, list_subscriptions, parse_stock_id, remove_subscription,
     require_active_client, validate_warehouse, warehouse_snapshot_ready,
 )
+from app.ui.formatting import format_quantity
 
 router = Router()
 
@@ -70,8 +71,8 @@ async def command_find(message: Message):
     lines = [f"🔎 Результаты для «{query}»: (до 8 товаров)", ""]
     buttons = []
     for i, item in enumerate(items, 1):
-        main = display_quantity(values.get((item.moysklad_id, "main"), 0))
-        sample = display_quantity(values.get((item.moysklad_id, "sample"), 0))
+        main = format_quantity(values.get((item.moysklad_id, "main"), 0))
+        sample = format_quantity(values.get((item.moysklad_id, "sample"), 0))
         lines.append(
             f"{i}. {_short_name(item.name, 115)}\n"
             f"   🏬 Основной: {main} ед. учёта\n"
@@ -117,7 +118,7 @@ async def command_subscriptions(message: Message):
         number = (page - 1) * LIST_LIMIT + index
         warehouse_name = WAREHOUSE_NAMES.get(sub.warehouse_code, "Неизвестный склад")
         quantity = (
-            f"{display_quantity(values.get((item.moysklad_id, sub.warehouse_code), 0))} ед. учёта"
+            f"{format_quantity(values.get((item.moysklad_id, sub.warehouse_code), 0))} ед. учёта"
             if ready else "данные загружаются"
         )
         lines.append(f"{number}. {_short_name(item.name, 100)}\n   📍 {warehouse_name} — {quantity}")

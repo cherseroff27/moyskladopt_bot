@@ -2,6 +2,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
 from decimal import Decimal
 from pydantic import Field
+from sqlalchemy.engine import URL
+
+from app.core.app_links import ANDROID_APP_URL, IOS_APP_URL
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 
@@ -11,11 +14,12 @@ class Settings(BaseSettings):
     DB_NAME: str
     DB_USER: str
     DB_PASSWORD: str
+    db_echo: bool = False
     bot_token: str | None = None
     admin_telegram_ids: str = ""
     moysklad_token: str | None = None
-    # Ссылка на приложение задаётся владельцем, не выдумываем её. Только HTTPS.
-    ecz_app_url: str | None = None
+    ecz_app_url_android: str | None = ANDROID_APP_URL
+    ecz_app_url_ios: str | None = IOS_APP_URL
     low_stock_drop_percent: int = Field(default=50, ge=1, le=99)
     low_stock_limit: Decimal = Field(default=Decimal("5"), gt=0)
     low_stock_limits_by_unit: dict[str, Decimal] = Field(default_factory=dict)
@@ -30,11 +34,10 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        return (
-            f"postgresql+asyncpg://"
-            f"{self.DB_USER}:{self.DB_PASSWORD}"
-            f"@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
-        )
+        return URL.create(
+            "postgresql+asyncpg", username=self.DB_USER, password=self.DB_PASSWORD,
+            host=self.DB_HOST, port=self.DB_PORT, database=self.DB_NAME,
+        ).render_as_string(hide_password=False)
 
     @property
     def admin_ids(self) -> frozenset[int]:

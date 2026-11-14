@@ -94,13 +94,19 @@ class WorkerOrchestrationTests(unittest.TestCase):
     def test_run_cycle_order(self):
         with patch.object(worker, "invoke_step") as call:
             worker.run_cycle()
-        self.assertEqual([args.args[0] for args in call.call_args_list], ["sync", "prepare", "send"])
+        self.assertEqual([args.args[0] for args in call.call_args_list], ["arrivals", "sync", "prepare", "send"])
 
     def test_failure_of_sync_aborts_delivery(self):
+        with patch.object(worker, "invoke_step", side_effect=[None, worker.WorkerError("API unavailable")]) as call:
+            with self.assertRaises(worker.WorkerError):
+                worker.run_cycle()
+        self.assertEqual([args.args[0] for args in call.call_args_list], ["arrivals", "sync"])
+
+    def test_failure_of_arrival_import_aborts_cycle(self):
         with patch.object(worker, "invoke_step", side_effect=worker.WorkerError("API unavailable")) as call:
             with self.assertRaises(worker.WorkerError):
                 worker.run_cycle()
-        self.assertEqual(call.call_count, 1)
+        self.assertEqual([args.args[0] for args in call.call_args_list], ["arrivals"])
 
     def test_failure_of_prepare_aborts_send(self):
         def step(name, *args, **kwargs):
@@ -109,7 +115,7 @@ class WorkerOrchestrationTests(unittest.TestCase):
         with patch.object(worker, "invoke_step", side_effect=step) as call:
             with self.assertRaises(worker.WorkerError):
                 worker.run_cycle()
-        self.assertEqual([args.args[0] for args in call.call_args_list], ["sync", "prepare"])
+        self.assertEqual([args.args[0] for args in call.call_args_list], ["arrivals", "sync", "prepare"])
 
     def test_preview_does_not_send(self):
         with patch.object(worker, "invoke_step") as call:

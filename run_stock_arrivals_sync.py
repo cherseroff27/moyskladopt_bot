@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 import httpx
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert
 
 from run_stock_worker import MAIN_STORE_ID, SAMPLE_STORE_ID
 
@@ -23,8 +24,12 @@ async def run(args: argparse.Namespace) -> None:
     from app.integrations.moysklad.client import close_moysklad_http_client
     from app.integrations.moysklad.stock_arrivals import fetch_stock_arrivals
     from app.integrations.moysklad.stock_warehouse import fetch_stores, validate_store_mapping
-    from app.models.stock_arrival import StockArrivalDocument, StockArrivalItem
+    from app.models.stock_arrival import (
+        StockArrivalDocument, StockArrivalEvent, StockArrivalItem,
+        StockArrivalNotificationStart, StockArrivalRestockWindow,
+    )
     from app.services.purchase_history_service import MSK
+    from app.services.stock_arrival_notification_service import notification_schema_ready
     from app.services.stock_arrival_service import STOCK_ARRIVAL_LOCK, save_arrival_snapshot
 
     engine.echo = False
@@ -37,10 +42,21 @@ async def run(args: argparse.Namespace) -> None:
             if await session.scalar(text("SELECT current_database()")) != TEST_DB:
                 raise RuntimeError("Сервер подтвердил другое имя базы")
             await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": STOCK_ARRIVAL_LOCK})
-            if args.init_schema:
+            if args.worker and not await notification_schema_ready(session):
+                print("[ARRIVALS] Уведомления о поступлениях ещё не включены.")
+                return
+            if args.init_schema or args.init_notifications:
                 conn = await session.connection()
                 for table in tables:
                     await conn.run_sync(table.create, checkfirst=True)
+                if args.init_notifications:
+                    if await session.scalar(text("SELECT to_regclass('public.stock_warehouse_events')")) is None:
+                        raise RuntimeError("Сначала установите схему складских событий")
+                    for model in (StockArrivalEvent, StockArrivalNotificationStart, StockArrivalRestockWindow):
+                        await conn.run_sync(model.__table__.create, checkfirst=True)
+                    await session.execute(insert(StockArrivalNotificationStart).values(id=1)
+                                          .on_conflict_do_nothing(index_elements=["id"]))
+                    started_at = (await session.get(StockArrivalNotificationStart, 1)).started_at
             else:
                 for table in tables:
                     if await session.scalar(text("SELECT to_regclass(:name)"), {"name": f"public.{table.name}"}) is None:
@@ -52,7 +68,9 @@ async def run(args: argparse.Namespace) -> None:
                 documents = await fetch_stock_arrivals(mapping["main"], mapping["sample"], start, end,
                                                        max_documents=args.max_documents)
                 result = await save_arrival_snapshot(session, documents, start, end)
-        if args.init_schema:
+        if args.init_notifications:
+            print(f"[ARRIVALS] Очередь поступлений готова · точка отсчёта {started_at.astimezone(MSK):%d.%m.%Y %H:%M:%S} МСК.")
+        elif args.init_schema:
             print("[ARRIVALS] Таблицы поступлений готовы в тестовой PostgreSQL.")
         else:
             print(f"[ARRIVALS] Период МСК: {start:%d.%m.%Y %H:%M:%S} — {end:%d.%m.%Y %H:%M:%S} (конец исключён)")
@@ -70,7 +88,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--init-schema", action="store_true", help="Создать таблицы поступлений в тестовой БД")
+    mode.add_argument("--init-notifications", action="store_true", help="Подготовить события и сохранить точку отсчёта")
     mode.add_argument("--apply", action="store_true", help="Сохранить документы в тестовой БД")
+    mode.add_argument("--worker", action="store_true", help="Сохранить документы после включения уведомлений")
     parser.add_argument("--days", type=int, default=7, choices=range(1, 32), metavar="1–31")
     parser.add_argument("--max-documents", type=int, default=300, choices=range(1, 2001), metavar="1–2000")
     try:

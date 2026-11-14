@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from dotenv import dotenv_values
+from app.core.app_links import manual_app_links_environment
 
 ROOT = Path(__file__).resolve().parent
 TOKEN_RE = re.compile(r"^(\d+):[A-Za-z0-9_-]{20,}$")
@@ -51,6 +52,7 @@ def configure_safety() -> frozenset[int]:
         "DB_USER": main.get("DB_USER") or "",
         "DB_PASSWORD": main.get("DB_PASSWORD") or "",
         "BOT_TOKEN": test_token,
+        **manual_app_links_environment(main, manual),
         "MOYSKLAD_TOKEN": "",  # никаких вызовов МойСклад
     })
     from app.core.config import settings
@@ -131,6 +133,7 @@ async def main(args) -> None:
         EVENT_TTL_HOURS, count_queue, deliver_one, enqueue_new_availability,
     )
     from app.services.personal_stock_service import enqueue_personal, personal_candidates
+    from app.services.stock_arrival_notification_service import notification_schema_ready, prepare_arrival_events
     from app.services.low_stock_notification_service import enqueue_low_stock
     from app.services.low_stock_policy import LowStockPolicy
     from datetime import datetime, timedelta, timezone
@@ -147,6 +150,7 @@ async def main(args) -> None:
                 "AND EXISTS (SELECT 1 FROM information_schema.columns "
                 "WHERE table_schema = 'public' AND table_name = 'stock_notifications' AND column_name = 'source')"
             ))
+            arrivals_enabled = await notification_schema_ready(session)
         if not ready:
             raise RuntimeError("Обновите схему: python apply_personal_stock_notifications.py --apply")
         now = datetime.now(timezone.utc)
@@ -159,7 +163,7 @@ async def main(args) -> None:
         if args.preview_personal:
             async with async_session_factory.begin() as session:
                 await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-                candidates = await personal_candidates(session, allowed, **parameters)
+                candidates = await personal_candidates(session, allowed, arrivals_enabled=arrivals_enabled, **parameters)
             print(f"[NOTIFY] Персональных кандидатов: {len(candidates)}")
             for row in candidates:
                 print(f"[NOTIFY] Клиент #{row.client_id}, событие #{row.event_id}, "
@@ -167,9 +171,16 @@ async def main(args) -> None:
         if args.prepare:
             async with async_session_factory() as session:
                 async with session.begin():
-                    created = await enqueue_new_availability(session, min_event_id=min_event_id)
-                    personal = await enqueue_personal(session, allowed, **parameters)
+                    if arrivals_enabled:
+                        document_events, merged = await prepare_arrival_events(session, **parameters)
+                    created = await enqueue_new_availability(
+                        session, now=now, min_event_id=min_event_id,
+                        arrivals_enabled=arrivals_enabled, allowed_ids=allowed,
+                    )
+                    personal = await enqueue_personal(session, allowed, arrivals_enabled=arrivals_enabled, **parameters)
                     low_stock = await enqueue_low_stock(session, policy, allowed, **parameters)
+            if arrivals_enabled:
+                print(f"[NOTIFY] Событий по документам: {document_events}; объединено с появлением товара: {merged}")
             print(f"[NOTIFY] Новых заданий в очереди: {created}")
             print(f"[NOTIFY] Персональных заданий: {personal}")
             print(f"[NOTIFY] Предупреждений о снижении остатка: {low_stock}")
@@ -189,7 +200,8 @@ async def main(args) -> None:
                     for _ in range(args.limit):
                         result = await deliver_one(
                             bot, async_session_factory, allowed, min_event_id=min_event_id,
-                            low_stock_policy=policy, app_url=settings.ecz_app_url,
+                            low_stock_policy=policy, app_url=settings.ecz_app_url_android,
+                            app_url_ios=settings.ecz_app_url_ios, arrivals_enabled=arrivals_enabled,
                         )
                         if result is None:
                             break

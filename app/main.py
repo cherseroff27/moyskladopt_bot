@@ -4,6 +4,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
 from aiogram.exceptions import TelegramAPIError
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from app.core.config import settings
 from app.db.database import engine
@@ -29,7 +30,7 @@ async def main():
 
     bot = Bot(token=settings.bot_token)
 
-    dp = Dispatcher()
+    dp = Dispatcher(events_isolation=SimpleEventIsolation())
 
     dp.include_router(admin_router)
     dp.include_router(admin_review_router)

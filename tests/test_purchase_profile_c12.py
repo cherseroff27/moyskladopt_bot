@@ -75,6 +75,29 @@ class PurchaseProfileTests(unittest.TestCase):
         self.assertEqual([entry.product.item_id for entry in result.recommendations], ["coffee", "milk", "zero"])
         self.assertTrue(all(entry.source == "business" for entry in result.recommendations))
 
+    def test_ingredient_words_do_not_match_unrelated_products(self):
+        products = [
+            product("pastry", "Круассан с шоколадом и сиропом"),
+            product("powder", "Сухая смесь с какао для глазури"),
+            product("soy", "Соус на основе кокосового молока"),
+            product("cups", "Крышка для стаканов 90 мм"),
+        ]
+        result = profile(products=products)
+        self.assertEqual([entry.product.item_id for entry in result.recommendations], ["pastry", "cups"])
+        self.assertIn("Десерты", result.recommendations[0].reason)
+
+    def test_bakery_packaging_is_specific(self):
+        products = [product("a", "Коробка для торта"), product("b", "Коробка для гамбургера"),
+                    product("c", "Картофель фри")]
+        result = profile(products=products, business="Пекарня")
+        self.assertEqual([entry.product.item_id for entry in result.recommendations], ["a"])
+
+    def test_out_of_stock_does_not_displace_available_items_in_other_categories(self):
+        products = [product("a", "Кофе"), product("b", "Чизкейк", {"main": Decimal(0)}),
+                    product("c", "Стакан бумажный")]
+        result = profile(products=products, limit=2)
+        self.assertEqual([entry.product.item_id for entry in result.recommendations], ["a", "c"])
+
     def test_sparse_history_combines_signals_without_repeating_same_product(self):
         products = [product("a", "Кофе"), product("b", "Молоко"), product("c", "Чизкейк")]
         result = profile([line("a", 3, "d")], products, limit=3)

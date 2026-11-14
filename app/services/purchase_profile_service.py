@@ -15,7 +15,7 @@ from app.models.purchase_history import PurchaseHistoryLine, PurchaseHistorySync
 from app.models.stock import StockItem
 from app.models.stock_unit import StockUnit
 from app.models.stock_warehouse import WAREHOUSE_CODES, WarehouseStockItem, WarehouseStockSyncState
-from app.services.business_catalog import Category, catalog_words, categories_for_business
+from app.services.business_catalog import Category, categories_for_business, product_category
 from app.services.purchase_history_service import MSK, period_bounds
 
 WINDOWS = (30, 90, 180)
@@ -162,26 +162,26 @@ def history_reason(history: ItemHistory) -> str:
 def business_recommendations(
     catalog: dict[str, CatalogItem], categories: tuple[Category, ...], excluded: set[str], limit: int,
 ) -> list[Recommendation]:
-    buckets: dict[Category, deque[CatalogItem]] = {category: deque() for category in categories}
-    for product in sorted(catalog.values(), key=lambda item: (
-        not any(quantity > 0 for quantity in item.stocks.values()), item.name.casefold(), item.item_id,
-    )):
+    buckets: dict[Category, tuple[deque[CatalogItem], deque[CatalogItem]]] = {
+        category: (deque(), deque()) for category in categories
+    }
+    for product in sorted(catalog.values(), key=lambda item: (item.name.casefold(), item.item_id)):
         if not product.stocks or product.item_id in excluded:
             continue
-        words = catalog_words(product.name)
-        category = next((category for category in categories if category.matches(words)), None)
-        if category is not None:
-            buckets[category].append(product)
+        category = product_category(product.name)
+        if category in buckets:
+            stock_tier = 0 if any(quantity > 0 for quantity in product.stocks.values()) else 1
+            buckets[category][stock_tier].append(product)
     results = []
-    while buckets and len(results) < limit:
-        for category in tuple(buckets):
-            items = buckets[category]
-            if not items:
-                del buckets[category]
-                continue
-            results.append(Recommendation(items.popleft(), f"Для вашего вида бизнеса · {category.name}", "business"))
-            if len(results) == limit:
-                break
+    for stock_tier in (0, 1):
+        remaining = {category: queues[stock_tier] for category, queues in buckets.items() if queues[stock_tier]}
+        while remaining and len(results) < limit:
+            for category, items in tuple(remaining.items()):
+                results.append(Recommendation(items.popleft(), f"Для вашего вида бизнеса · {category.name}", "business"))
+                if not items:
+                    del remaining[category]
+                if len(results) == limit:
+                    return results
     return results
 
 

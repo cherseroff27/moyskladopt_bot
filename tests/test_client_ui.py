@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from app.core.app_links import ANDROID_APP_URL, IOS_APP_URL, manual_app_links_environment
 from app.handlers import client_ui as ui
 from app.ui import client as kb
 
@@ -32,6 +33,29 @@ class ClientUIPureTests(unittest.TestCase):
 
     def test_not_configured_app_link_does_not_show_url_button(self):
         self.assertTrue(all(button.url is None for row in kb.app_keyboard(None).inline_keyboard for button in row))
+
+    def test_platform_buttons_and_overrides(self):
+        android_override = "https://example.org/android"
+        ios_override = "https://example.org/ios"
+        env = manual_app_links_environment(
+            {"ECZ_APP_URL_ANDROID": android_override, "ECZ_APP_URL_IOS": IOS_APP_URL},
+            {"ECZ_APP_URL_IOS": ios_override},
+        )
+        self.assertEqual(env, {"ECZ_APP_URL_ANDROID": android_override, "ECZ_APP_URL_IOS": ios_override})
+        rows = kb.app_keyboard(android_override, ios_override).inline_keyboard
+        self.assertEqual(
+            [(row[0].text, row[0].url) for row in rows if row[0].url],
+            [(kb.BTN_APP_ANDROID, android_override), (kb.BTN_APP_IOS, ios_override)],
+        )
+        self.assertEqual(manual_app_links_environment({}, {})["ECZ_APP_URL_ANDROID"], ANDROID_APP_URL)
+        labels = [button.text for row in kb.main_keyboard().keyboard for button in row]
+        self.assertIn(kb.BTN_APP_ANDROID, labels)
+        self.assertIn(kb.BTN_APP_IOS, labels)
+        self.assertNotIn(kb.BTN_APP, labels)
+
+    def test_invalid_platform_does_not_hide_other_platform(self):
+        rows = kb.app_link_rows("http://example.org/android", IOS_APP_URL)
+        self.assertEqual([(row[0].text, row[0].url) for row in rows], [(kb.BTN_APP_IOS, IOS_APP_URL)])
 
     def test_menu_contains_replenishment_requests(self):
         self.assertIn(kb.BTN_REQUEST, kb.MENU_LABELS)
@@ -60,7 +84,7 @@ class ClientUIPureTests(unittest.TestCase):
         rows = [SimpleNamespace(warehouse_code=c, last_completed_at=t) for c in ("main", "sample")]
         text, good = ui._freshness(rows, t + timedelta(minutes=10))
         self.assertTrue(good)
-        self.assertIn("UTC", text)
+        self.assertIn("11.11.2026 10:00 МСК", text)
 
     def test_stale_state_shows_warning(self):
         t = datetime(2026, 11, 11, 7, 0, tzinfo=timezone.utc)
@@ -82,6 +106,21 @@ class ClientUIPureTests(unittest.TestCase):
 
 
 class ClientUIAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_platform_menu_and_old_button_open_expected_links(self):
+        for text, expected in (
+            (kb.BTN_APP_ANDROID, [ANDROID_APP_URL]),
+            (kb.BTN_APP_IOS, [IOS_APP_URL]),
+            (kb.BTN_APP, [ANDROID_APP_URL, IOS_APP_URL]),
+        ):
+            with self.subTest(text=text), patch.object(ui, "settings", SimpleNamespace(
+                ecz_app_url_android=ANDROID_APP_URL, ecz_app_url_ios=IOS_APP_URL,
+            )), patch.object(ui, "_check_access", AsyncMock()):
+                message = SimpleNamespace(text=text, answer=AsyncMock(), from_user=SimpleNamespace(id=1))
+                state = SimpleNamespace(set_state=AsyncMock())
+                await ui._dispatch_menu(message, state)
+                keyboard = message.answer.await_args.kwargs["reply_markup"]
+                self.assertEqual([row[0].url for row in keyboard.inline_keyboard if row[0].url], expected)
+
     async def test_old_search_page_rejected_after_new_query(self):
         callback = SimpleNamespace(
             data="ux:pg:wrongkey:2", from_user=SimpleNamespace(id=123),

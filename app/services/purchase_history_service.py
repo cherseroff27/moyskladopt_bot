@@ -14,13 +14,13 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time import MSK
 from app.integrations.moysklad.purchase_history import RawDocument, reference_identity, strict_uuid
 from app.models.client import Client
 from app.models.purchase_history import PurchaseHistoryLine, PurchaseHistorySyncState
 from app.models.stock import StockItem
 from app.models.stock_unit import StockUnit
 
-MSK = timezone(timedelta(hours=3))
 ALLOWED_ASSORTMENTS = ("product", "variant", "bundle")
 
 

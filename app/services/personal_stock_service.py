@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import exists, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,14 +10,15 @@ from app.models.client import Client
 from app.models.personal_stock_preference import PersonalStockPreference
 from app.models.stock_notification import StockNotification
 from app.models.stock_subscription import StockSubscription
-from app.models.stock_warehouse import WarehouseStockEvent
+from app.models.stock_warehouse import DOCUMENT_ARRIVAL_EVENT, RESTOCK_EVENT, WarehouseStockEvent
 from app.services.purchase_history_service import MSK
+from app.services.stock_arrival_notification_service import active_arrival
+from app.services.stock_warehouse_sync_service import STOCK_FRESHNESS
 from app.services.purchase_profile_service import (
     CatalogItem, PurchaseProfileAccessError, Recommendation, load_catalog, load_purchase_profile,
 )
 
 INTERVAL_LABELS = {24: "Не чаще раза в сутки", 72: "Не чаще раза в 3 дня"}
-STOCK_FRESHNESS = timedelta(minutes=30)
 PROFILE_LIMIT = 20
 DEMO_EVENT_TYPE = "personal_demo"
 
@@ -71,7 +72,7 @@ class PersonalCandidate:
 
 async def personal_candidates(
     session: AsyncSession, allowed_ids: frozenset[int], *, min_event_id: int,
-    now: datetime, cutoff: datetime, demo_event_id: int | None = None,
+    now: datetime, cutoff: datetime, demo_event_id: int | None = None, arrivals_enabled: bool = False,
 ) -> list[PersonalCandidate]:
     event = WarehouseStockEvent
     pref = PersonalStockPreference
@@ -86,12 +87,17 @@ async def personal_candidates(
     )).all()
     if not eligible_clients:
         return []
-    event_filter = (event.event_type == "became_available" if demo_event_id is None
-                    else (event.event_type == DEMO_EVENT_TYPE) & (event.id == demo_event_id))
+    if demo_event_id is None:
+        event_filter = and_(event.event_type == RESTOCK_EVENT, event.quantity_before <= 0)
+        if arrivals_enabled:
+            event_filter = or_(event_filter, and_(event.event_type == DOCUMENT_ARRIVAL_EVENT,
+                                                  active_arrival(event, now=now, cutoff=cutoff)))
+    else:
+        event_filter = and_(event.event_type == DEMO_EVENT_TYPE, event.id == demo_event_id, event.quantity_before <= 0)
     events = (await session.scalars(
         select(event).where(
             event.id > min_event_id, event.detected_at >= cutoff, event.detected_at <= now,
-            event_filter, event.quantity_before <= 0, event.quantity_after > 0,
+            event_filter, event.quantity_after > 0,
         ).order_by(event.detected_at.desc(), event.id.desc())
     )).all()
     if not events:
@@ -130,10 +136,11 @@ async def personal_candidates(
 
 async def enqueue_personal(
     session: AsyncSession, allowed_ids: frozenset[int], *, min_event_id: int,
-    now: datetime, cutoff: datetime, demo_event_id: int | None = None,
+    now: datetime, cutoff: datetime, demo_event_id: int | None = None, arrivals_enabled: bool = False,
 ) -> int:
     candidates = await personal_candidates(
         session, allowed_ids, min_event_id=min_event_id, now=now, cutoff=cutoff, demo_event_id=demo_event_id,
+        arrivals_enabled=arrivals_enabled,
     )
     if not candidates:
         return 0

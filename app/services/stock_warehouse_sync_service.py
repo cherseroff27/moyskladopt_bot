@@ -1,6 +1,6 @@
 """Атомарное сохранение двух физических складов и событий по каждому из них."""
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import select, text
@@ -8,13 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integrations.moysklad.stock import StockRow
 from app.integrations.moysklad.stock_warehouse import WarehouseQuantity
+from app.models.stock_arrival import StockArrivalRestockWindow
 from app.models.stock_warehouse import (
-    WAREHOUSE_CODES, WarehouseStockEvent, WarehouseStockItem, WarehouseStockSyncState,
+    RESTOCK_EVENT, WAREHOUSE_CODES, WarehouseStockEvent, WarehouseStockItem, WarehouseStockSyncState,
 )
 from app.services.low_stock_policy import DECREASE_EVENT
 
 LOCK_ID = 2026103101  # Тот же lock, что у старого синхронизатора.
 ZERO = Decimal("0")
+STOCK_FRESHNESS = timedelta(minutes=30)
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,7 @@ async def sync_warehouse_snapshot(
     quantities: list[WarehouseQuantity],
     *,
     apply: bool,
+    record_restock_windows: bool = False,
 ) -> WarehouseSyncSummary:
     """Вызывается внутри транзакции ПОСЛЕ sync_stock_snapshot.
 
@@ -83,7 +86,7 @@ async def sync_warehouse_snapshot(
             before = Decimal(before_item.free_on_hand) if before_item is not None else ZERO
             if code not in first:
                 if before <= 0 < after:
-                    events.append(WarehouseEventInfo(product_id, code, product.name, "became_available", before, after))
+                    events.append(WarehouseEventInfo(product_id, code, product.name, RESTOCK_EVENT, before, after))
                 elif after > before > 0:
                     events.append(WarehouseEventInfo(product_id, code, product.name, "availability_increased", before, after))
                 elif before > after > 0:
@@ -117,15 +120,25 @@ async def sync_warehouse_snapshot(
     if apply:
         # FK на stock_items: ранее в этой же транзакции вызывается sync_stock_snapshot.
         await session.flush()
+        restock_windows = []
         for event in events:
-            session.add(WarehouseStockEvent(
+            record = WarehouseStockEvent(
                 moysklad_id=event.moysklad_id,
                 warehouse_code=event.warehouse_code,
                 event_type=event.kind,
                 quantity_before=event.before,
                 quantity_after=event.after,
                 detected_at=now,
-            ))
+            )
+            session.add(record)
+            if record_restock_windows and event.kind == RESTOCK_EVENT:
+                previous_snapshot = states[event.warehouse_code].last_completed_at
+                if previous_snapshot is not None:
+                    restock_windows.append((record, previous_snapshot))
+        if restock_windows:
+            await session.flush()
+            session.add_all([StockArrivalRestockWindow(event_id=event.id, previous_snapshot_at=previous_snapshot)
+                             for event, previous_snapshot in restock_windows])
         for code in WAREHOUSE_CODES:
             state = states.get(code)
             if state is None:

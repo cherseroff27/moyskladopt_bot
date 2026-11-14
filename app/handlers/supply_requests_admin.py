@@ -23,6 +23,7 @@ from app.services.supply_request_service import (
 )
 from app.states.supply_request import SupplyRequestAdminStates
 from app.ui.client import BTN_ADMIN_REQUESTS
+from app.ui.formatting import format_msk, format_quantity
 
 router = Router()
 
@@ -71,7 +72,7 @@ async def show_admin_list(target: Message | CallbackQuery, group: str, page: int
     rows = []
     for req, client in visible:
         lines.append(f"№{req.id} · {esc(req.product_name[:58])}\n"
-                     f"{esc(req.quantity)} {esc(req.unit)} · {esc(STATUSES[req.status])} · "
+                     f"{format_quantity(req.quantity)} {esc(req.unit)} · {esc(STATUSES[req.status])} · "
                      f"{esc(client.organization_name or client.full_name or 'Клиент')}")
         rows.append([Button(text=f"№{req.id} · {req.product_name[:28]}", callback_data=f"rqa:view:{req.id}")])
     if not visible:
@@ -141,14 +142,14 @@ async def admin_detail(callback: CallbackQuery) -> None:
         info = (
             f"🛒 <b>Заявка №{req.id}</b> · {esc(STATUSES[req.status])}\n\n"
             f"Товар: <b>{esc(req.product_name)}</b>\n"
-            f"Количество: {esc(req.quantity)} {esc(req.unit)}\n"
+            f"Количество: {format_quantity(req.quantity)} {esc(req.unit)}\n"
             f"Желаемый склад: {esc(WAREHOUSES[req.warehouse_code])}\n"
             f"Организация: {esc(client.organization_name or 'Не указана')}\n"
             f"Клиент: {esc(client.full_name or 'Не указано')}\n"
             f"Телефон: {esc(client.phone or 'Не указан')}\n"
             f"Комментарий клиента: {esc(req.comment or 'Нет')}\n"
             f"Комментарий сотрудника: {esc(req.staff_comment or 'Нет')}\n"
-            f"Дата: {req.created_at:%d.%m.%Y %H:%M} UTC\n\n"
+            f"Дата: {format_msk(req.created_at)}\n\n"
             "Статусы фиксируют работу сотрудника; они не меняют заказы и резервы МойСклад."
         )
         await callback.answer()

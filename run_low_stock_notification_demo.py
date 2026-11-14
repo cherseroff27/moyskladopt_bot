@@ -100,8 +100,10 @@ async def run(telegram_id: int, send: bool, allowed: frozenset[int]) -> None:
             claim = await claim_delivery(session, target, low_stock_demo_id=job_id) if job_id is not None else None
             if claim is None:
                 raise RuntimeError("Не удалось взять тестовое задание в обработку")
-        status = await deliver_low_stock(bot, async_session_factory, *claim, target, watermark,
-                                         policy=policy, app_url=settings.ecz_app_url, demo=True)
+        status = await deliver_low_stock(
+            bot, async_session_factory, *claim, target, watermark, policy=policy,
+            app_url=settings.ecz_app_url_android, app_url_ios=settings.ecz_app_url_ios, demo=True,
+        )
         print(f"[DEMO] Событие #{event_id}, задание #{claim[0]} · status={status}")
         if status != "sent":
             async with async_session_factory() as session:

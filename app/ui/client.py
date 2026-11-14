@@ -10,7 +10,8 @@ BTN_SEARCH = "🔎 Найти товар"
 BTN_SUBSCRIPTIONS = "🔔 Мои подписки"
 BTN_WAREHOUSES = "🏬 Склады"
 BTN_PROFILE = "👤 Мой профиль"
-BTN_APP = "📲 Приложение ЕЦЗ"
+BTN_APP_ANDROID = "📲 Приложение для Android"
+BTN_APP_IOS = "📲 Приложение для iOS"
 BTN_HELP = "❓ Помощь"
 BTN_REQUEST = "🛒 Заявка на поставку"
 BTN_MY_REQUESTS = "📋 Мои заявки"
@@ -18,9 +19,10 @@ BTN_BUSINESS = "⭐ Для вашего бизнеса"
 BTN_ADMIN_REQUESTS = "🗂 Заявки клиентов"
 
 MENU_LABELS = frozenset({
-    BTN_SEARCH, BTN_SUBSCRIPTIONS, BTN_WAREHOUSES, BTN_PROFILE, BTN_APP,
+    BTN_SEARCH, BTN_SUBSCRIPTIONS, BTN_WAREHOUSES, BTN_PROFILE, BTN_APP_ANDROID, BTN_APP_IOS,
     BTN_HELP, BTN_REQUEST, BTN_MY_REQUESTS, BTN_BUSINESS,
 })
+MENU_INPUTS = MENU_LABELS
 
 
 def main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
@@ -30,7 +32,8 @@ def main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_BUSINESS)],
             [KeyboardButton(text=BTN_REQUEST), KeyboardButton(text=BTN_MY_REQUESTS)],
             [KeyboardButton(text=BTN_WAREHOUSES), KeyboardButton(text=BTN_PROFILE)],
-            [KeyboardButton(text=BTN_APP), KeyboardButton(text=BTN_HELP)],
+            [KeyboardButton(text=BTN_APP_ANDROID), KeyboardButton(text=BTN_APP_IOS)],
+            [KeyboardButton(text=BTN_HELP)],
             *([[KeyboardButton(text=BTN_ADMIN_REQUESTS)]] if is_admin else []),
         ],
         resize_keyboard=True,
@@ -62,9 +65,15 @@ def verified_app_url(raw_url: str | None) -> str | None:
         return None
 
 
-def app_keyboard(app_url_android: str | None) -> InlineKeyboardMarkup:
+def app_link_rows(app_url_android: str | None, app_url_ios: str | None) -> list[list[InlineKeyboardButton]]:
     rows = []
-    if verified_app_url(app_url_android):
-        rows.append([InlineKeyboardButton(text="📲 Открыть приложение", url=app_url_android)])
+    for label, raw_url in ((BTN_APP_ANDROID, app_url_android), (BTN_APP_IOS, app_url_ios)):
+        if url := verified_app_url(raw_url):
+            rows.append([InlineKeyboardButton(text=label, url=url)])
+    return rows
+
+
+def app_keyboard(app_url_android: str | None, app_url_ios: str | None = None) -> InlineKeyboardMarkup:
+    rows = app_link_rows(app_url_android, app_url_ios)
     rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="ux:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

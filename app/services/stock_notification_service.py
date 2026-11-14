@@ -18,17 +18,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.client import Client
 from app.models.stock import StockItem
+from app.models.stock_arrival import StockArrivalEvent
 from app.models.stock_notification import StockNotification
 from app.models.stock_subscription import StockSubscription
 from app.models.personal_stock_preference import PersonalStockPreference
 from app.models.stock_warehouse import (
-    WAREHOUSE_NAMES, WarehouseStockEvent, WarehouseStockItem,
+    DOCUMENT_ARRIVAL_EVENT, RESTOCK_EVENT, WAREHOUSE_NAMES, WarehouseStockEvent, WarehouseStockItem,
+    WarehouseStockSyncState,
 )
 from app.services.personal_stock_service import DEMO_EVENT_TYPE, current_personal_match, may_contact
+from app.services.stock_arrival_notification_service import ArrivalDetails, active_arrival, arrival_details
 from app.services.low_stock_notification_service import LowStockDetails, low_stock_details
 from app.services.low_stock_policy import DECREASE_EVENT, LOW_STOCK_DEMO, LowStockPolicy
-from app.services.purchase_history_service import MSK
-from app.ui.client import verified_app_url
+from app.services.stock_warehouse_sync_service import STOCK_FRESHNESS
+from app.ui.client import app_link_rows
+from app.ui.formatting import format_msk, format_quantity
+
+quantity_text = format_quantity
 
 logger = logging.getLogger(__name__)
 EVENT_TTL_HOURS = 24
@@ -46,17 +52,16 @@ class Delivery:
     quantity: Decimal
     event_detected_at: datetime
     low_stock: LowStockDetails | None = None
-
-
-def quantity_text(value: Decimal) -> str:
-    """Формат без лишних нулей, десятичный разделитель — запятая."""
-    return format(Decimal(value).normalize(), "f").replace(".", ",")
+    arrival: ArrivalDetails | None = None
+    item_id: str | None = None
 
 
 def format_stock_message(item: Delivery) -> str:
     """Без HTML/Markdown-парсинга: названия товаров остаются обычным текстом."""
     if item.warehouse_code not in WAREHOUSE_NAMES:
         raise ValueError("Неизвестный склад")
+    if item.arrival is not None:
+        return format_arrival_message(item.product_name, item.arrival)
     if item.low_stock is not None:
         details = item.low_stock
         unit = details.unit or "ед. учёта"
@@ -64,9 +69,9 @@ def format_stock_message(item: Delivery) -> str:
         warehouse = "Образцовый 2 ФЕНИКС" if item.warehouse_code == "sample" else WAREHOUSE_NAMES[item.warehouse_code]
         return (
             f"{label}⚠️ Остаток товара заметно снизился\n\n{item.product_name}\n📍 {warehouse}\n"
-            f"Было: {quantity_text(details.before)} {unit}\n"
-            f"Свободный остаток: {quantity_text(item.quantity)} {unit}\n"
-            f"Проверено: {details.checked_at.astimezone(MSK):%d.%m.%Y %H:%M} МСК\n\n"
+            f"Было: {format_quantity(details.before)} {unit}\n"
+            f"Свободный остаток: {format_quantity(item.quantity)} {unit}\n"
+            f"Проверено: {format_msk(details.checked_at)}\n\n"
             "Если товар нужен сейчас, проверьте наличие перед заказом. "
             "Если количества не хватает, оставьте заявку на следующую поставку."
         )
@@ -74,24 +79,44 @@ def format_stock_message(item: Delivery) -> str:
         "🔔 Товар снова в наличии!\n\n"
         f"{item.product_name}\n"
         f"📍 {WAREHOUSE_NAMES[item.warehouse_code]}\n"
-        f"Свободный остаток: {quantity_text(item.quantity)} ед. учёта\n\n"
+        f"Свободный остаток: {format_quantity(item.quantity)} ед. учёта\n\n"
         "Для оформления заказа перейдите в приложение ЕЦЗ.\n"
         "Указанное наличие может измениться."
     )
 
 
-def low_stock_keyboard(item_id: str, app_url: str | None) -> InlineKeyboardMarkup:
+def format_arrival_message(product_name: str, arrival: ArrivalDetails) -> str:
+    if arrival.kind == "supply":
+        heading, document = "📦 Поступление на Основной склад", "Приёмка"
+    else:
+        heading, document = "📦 Пополнение склада «Образцовый 2 ФЕНИКС»", "Перемещение с Основного склада"
+    unit = arrival.unit or "ед. учёта"
+    return (
+        f"{heading}\n\n{product_name}\n"
+        f"{document} №{arrival.number} от {arrival.moment_msk:%d.%m.%Y %H:%M} МСК\n"
+        f"По документу: {format_quantity(arrival.quantity)} {unit}\n"
+        f"Свободный остаток по учёту: {format_quantity(arrival.free_on_hand)} {unit}\n"
+        f"Остаток проверен: {format_msk(arrival.checked_at)}"
+    )
+
+
+def stock_action_keyboard(
+    item_id: str, app_url: str | None, app_url_ios: str | None = None,
+) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text="📦 Открыть товар", callback_data=f"ux:litem:{item_id}")]]
-    if url := verified_app_url(app_url):
-        rows.append([InlineKeyboardButton(text="📲 Открыть приложение ЕЦЗ", url=url)])
+    rows.extend(app_link_rows(app_url, app_url_ios))
     rows.append([InlineKeyboardButton(text="🛒 Заявка на следующую поставку", callback_data=f"rq:new:{item_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+low_stock_keyboard = stock_action_keyboard
+
+
 async def enqueue_new_availability(
-    session: AsyncSession, *, now: datetime | None = None, min_event_id: int = 0
+    session: AsyncSession, *, now: datetime | None = None, min_event_id: int = 0,
+    arrivals_enabled: bool = False, allowed_ids: frozenset[int] | None = None,
 ) -> int:
-    """Создаёт outbox только для подписок, действовавших на момент события.
+    """Создаёт outbox для подписок, действовавших на момент появления или поступления.
 
     INSERT .. SELECT .. ON CONFLICT, поэтому повторный запуск не создаёт дублей.
     Ни 1-й снимок, ни события общего отчёта сюда не попадают.
@@ -103,6 +128,10 @@ async def enqueue_new_availability(
     event = WarehouseStockEvent
     sub = StockSubscription
     client = Client
+    kind = and_(event.event_type == RESTOCK_EVENT, event.quantity_before <= 0)
+    if arrivals_enabled:
+        kind = or_(kind, and_(event.event_type == DOCUMENT_ARRIVAL_EVENT,
+                             active_arrival(event, now=now, cutoff=cutoff)))
     candidates = (
         select(event.id, client.id)
         .select_from(event)
@@ -110,15 +139,16 @@ async def enqueue_new_availability(
                         sub.warehouse_code == event.warehouse_code))
         .join(client, client.id == sub.client_id)
         .where(
-            event.event_type == "became_available",
+            kind,
             event.id > min_event_id,
-            event.quantity_before <= 0,
             event.quantity_after > 0,
             event.detected_at >= cutoff,
             sub.created_at <= event.detected_at,
             client.registration_status == "active",
         )
     )
+    if allowed_ids is not None:
+        candidates = candidates.where(client.telegram_id.in_(allowed_ids))
     stmt = (
         pg_insert(StockNotification)
         .from_select(["event_id", "client_id"], candidates)
@@ -143,6 +173,7 @@ async def claim_delivery(
     now: datetime | None = None,
     demo_notification_id: int | None = None,
     low_stock_demo_id: int | None = None,
+    arrivals_enabled: bool = False,
 ) -> tuple[int, str] | None:
     """Не забирает задачи клиентов вне тестового allowlist.
 
@@ -152,10 +183,12 @@ async def claim_delivery(
     if not allowed_telegram_ids:
         raise ValueError("Пустой список разрешённых Telegram ID")
     now = now or datetime.now(timezone.utc)
-    low_stock_event = exists().where(
+    non_repeating_event = exists().where(
         WarehouseStockEvent.id == StockNotification.event_id,
-        WarehouseStockEvent.event_type.in_((DECREASE_EVENT, LOW_STOCK_DEMO)),
+        WarehouseStockEvent.event_type.in_((DECREASE_EVENT, LOW_STOCK_DEMO, DOCUMENT_ARRIVAL_EVENT)),
     )
+    if arrivals_enabled:
+        non_repeating_event = or_(non_repeating_event, exists().where(StockArrivalEvent.event_id == StockNotification.event_id))
     # У персонального сообщения с истёкшей блокировкой исход мог быть неизвестен.
     # У подписок сохраняем прежнее число попыток.
     cleanup = (
@@ -166,7 +199,7 @@ async def claim_delivery(
             ),
             StockNotification.status == "sending",
             StockNotification.locked_until < now,
-            or_(StockNotification.attempts >= MAX_ATTEMPTS, StockNotification.source == "personal", low_stock_event),
+            or_(StockNotification.attempts >= MAX_ATTEMPTS, StockNotification.source == "personal", non_repeating_event),
         )
         .values(
             status="skipped", lock_token=None, locked_until=None,
@@ -179,7 +212,7 @@ async def claim_delivery(
     await session.execute(cleanup)
     ready = or_(
         and_(StockNotification.status.in_(("pending", "failed")), StockNotification.next_attempt_at <= now),
-        and_(StockNotification.source == "subscription", ~low_stock_event, StockNotification.status == "sending",
+        and_(StockNotification.source == "subscription", ~non_repeating_event, StockNotification.status == "sending",
              StockNotification.locked_until < now),
     )
     stmt = (
@@ -231,12 +264,14 @@ async def delivery_payload(
     *,
     now: datetime | None = None,
     min_event_id: int = 0,
+    arrivals_enabled: bool = False,
 ) -> Delivery | None:
-    """Повторно проверяет подписку, активный статус, остаток и свежесть события."""
+    """Перед отправкой проверяет подписку, событие и свежий снимок нужного склада."""
     now = now or datetime.now(timezone.utc)
     event = WarehouseStockEvent
     job = StockNotification
     snapshot = WarehouseStockItem
+    sync = WarehouseStockSyncState
     query = (
         select(job, Client, StockItem, event, snapshot)
         .join(Client, Client.id == job.client_id)
@@ -244,7 +279,15 @@ async def delivery_payload(
         .join(StockItem, StockItem.moysklad_id == event.moysklad_id)
         .join(snapshot, and_(snapshot.moysklad_id == event.moysklad_id,
                              snapshot.warehouse_code == event.warehouse_code))
-        .where(job.id == notification_id, job.status == "sending", job.lock_token == token)
+        .join(sync, sync.warehouse_code == snapshot.warehouse_code)
+        .where(
+            job.id == notification_id,
+            job.status == "sending",
+            job.lock_token == token,
+            sync.completed_runs > 0,
+            sync.last_completed_at.between(now - STOCK_FRESHNESS, now),
+            snapshot.last_seen_at >= sync.last_completed_at,
+        )
     )
     row = (await session.execute(query)).first()
     if row is None:
@@ -262,12 +305,18 @@ async def delivery_payload(
         client.registration_status != "active"
         or (min_event_id > 0 and getattr(event_row, "id", 0) <= min_event_id)
         or subscribed is None
-        or event_row.event_type != "became_available"
+        or (event_row.event_type != RESTOCK_EVENT
+            and not (arrivals_enabled and event_row.event_type == DOCUMENT_ARRIVAL_EVENT))
         or Decimal(warehouse.free_on_hand) <= 0
         or event_row.detected_at < now - timedelta(hours=EVENT_TTL_HOURS)
         or event_row.detected_at > now + timedelta(minutes=5)
     ):
         return None
+    arrival = None
+    if arrivals_enabled:
+        arrival = await arrival_details(session, event_row, now=now, cutoff=now - timedelta(hours=EVENT_TTL_HOURS))
+        if event_row.event_type == DOCUMENT_ARRIVAL_EVENT and arrival is None:
+            return None
     return Delivery(
         notification_id=notification_id,
         token=token,
@@ -276,6 +325,8 @@ async def delivery_payload(
         warehouse_code=event_row.warehouse_code,
         quantity=Decimal(warehouse.free_on_hand),
         event_detected_at=event_row.detected_at,
+        arrival=arrival,
+        item_id=event_row.moysklad_id,
     )
 
 
@@ -318,7 +369,8 @@ async def mark_delivery(
 
 async def deliver_low_stock(
     bot, session_factory, notification_id: int, token: str, allowed_ids: frozenset[int], min_event_id: int,
-    *, policy: LowStockPolicy, app_url: str | None = None, demo: bool = False,
+    *, policy: LowStockPolicy, app_url: str | None = None, app_url_ios: str | None = None,
+    demo: bool = False,
 ) -> str:
     async with session_factory.begin() as session:
         job = await session.get(StockNotification, notification_id, with_for_update=True)
@@ -346,7 +398,8 @@ async def deliver_low_stock(
                            quantity, event.detected_at, details)
         try:
             await bot.send_message(chat_id=payload.telegram_id, text=format_stock_message(payload), parse_mode=None,
-                                   reply_markup=low_stock_keyboard(details.item_id, app_url), request_timeout=10)
+                                   reply_markup=stock_action_keyboard(details.item_id, app_url, app_url_ios),
+                                   request_timeout=10)
         except TelegramRetryAfter as exc:
             await mark_delivery(session, notification_id, token, "failed", error=type(exc).__name__,
                                 retry_after=int(exc.retry_after))
@@ -360,7 +413,8 @@ async def deliver_low_stock(
 
 async def deliver_personal(
     bot, session_factory, notification_id: int, token: str, allowed_ids: frozenset[int], min_event_id: int,
-    *, demo: bool = False,
+    *, demo: bool = False, arrivals_enabled: bool = False,
+    app_url: str | None = None, app_url_ios: str | None = None,
 ) -> str:
     """Резервируем интервал до запроса. Персональное сообщение с неизвестным исходом не повторяется."""
     async with session_factory.begin() as session:
@@ -369,17 +423,25 @@ async def deliver_personal(
         pref = await session.get(PersonalStockPreference, job.client_id, with_for_update=True) if job is not None else None
         client = await session.get(Client, job.client_id, with_for_update=True) if job is not None else None
         now = datetime.now(timezone.utc)
+        valid_kinds = (DEMO_EVENT_TYPE,) if demo else (RESTOCK_EVENT,)
+        if arrivals_enabled and not demo:
+            valid_kinds += (DOCUMENT_ARRIVAL_EVENT,)
         if (
             job is None or job.status != "sending" or job.lock_token != token or job.locked_until <= now
             or event is None or client is None or pref is None
             or client.registration_status != "active" or client.telegram_id not in allowed_ids
-            or event.id <= min_event_id or event.event_type != (DEMO_EVENT_TYPE if demo else "became_available")
-            or event.quantity_before > 0 or event.quantity_after <= 0
+            or event.id <= min_event_id or event.event_type not in valid_kinds
+            or (event.event_type != DOCUMENT_ARRIVAL_EVENT and event.quantity_before > 0) or event.quantity_after <= 0
             or not now - timedelta(hours=EVENT_TTL_HOURS) <= event.detected_at <= now
             or not may_contact(pref, event.detected_at, now)
         ):
             await mark_delivery(session, notification_id, token, "skipped",
                                 error="Согласие, частота, клиент или событие больше не актуальны")
+            return "skipped"
+        if event.event_type == DOCUMENT_ARRIVAL_EVENT and await arrival_details(
+            session, event, now=now, cutoff=now - timedelta(hours=EVENT_TTL_HOURS),
+        ) is None:
+            await mark_delivery(session, notification_id, token, "skipped", error="Поступление больше не актуально")
             return "skipped"
         match = await current_personal_match(session, client, event, now)
         if match is None:
@@ -415,14 +477,22 @@ async def deliver_personal(
         message = (
             f"⭐ Снова в наличии для вашего бизнеса\n\n{match.product.name}\n"
             f"📍 {warehouse}\n"
-            f"Свободный остаток: {quantity_text(match.product.stocks[event.warehouse_code])} "
+            f"Свободный остаток: {format_quantity(match.product.stocks[event.warehouse_code])} "
             f"{match.product.unit or 'ед. учёта'}\n\n{match.reason}"
         )
+        if arrivals_enabled and not demo:
+            arrival = await arrival_details(session, event, now=now, cutoff=now - timedelta(hours=EVENT_TTL_HOURS))
+            if arrival is not None:
+                message = f"{format_arrival_message(match.product.name, arrival)}\n\n{match.reason}"
+            elif event.event_type == DOCUMENT_ARRIVAL_EVENT:
+                await mark_delivery(session, notification_id, token, "skipped", error="Поступление больше не актуально")
+                return "skipped"
         if demo:
             message = "🧪 ТЕСТ ЕЦЗ · имитация события наличия\n\n" + message
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="📦 Открыть товар", callback_data=f"ux:bitem:{event.moysklad_id}:1")],
             [InlineKeyboardButton(text="⚙️ Настроить уведомления", callback_data="ux:alert:open")],
+            *app_link_rows(app_url, app_url_ios),
         ])
         try:
             await bot.send_message(chat_id=client.telegram_id, text=message, parse_mode=None,
@@ -437,12 +507,13 @@ async def deliver_personal(
 async def deliver_one(
     bot, session_factory, allowed_telegram_ids: frozenset[int], *, min_event_id: int = 0,
     low_stock_policy: LowStockPolicy | None = None, app_url: str | None = None,
+    app_url_ios: str | None = None, arrivals_enabled: bool = False,
 ) -> str | None:
     """Коммит заявки до обращения к Telegram; статус — отдельной транзакцией."""
     is_low_stock = False
     async with session_factory() as session:
         async with session.begin():
-            claimed = await claim_delivery(session, allowed_telegram_ids)
+            claimed = await claim_delivery(session, allowed_telegram_ids, arrivals_enabled=arrivals_enabled)
     if claimed is None:
         return None
     notification_id, token = claimed
@@ -455,12 +526,18 @@ async def deliver_one(
                 .join(StockNotification, StockNotification.event_id == WarehouseStockEvent.id)
                 .where(StockNotification.id == notification_id)) == DECREASE_EVENT
         if source != "personal" and not is_low_stock:
-            payload = await delivery_payload(session, notification_id, token, min_event_id=min_event_id)
+            payload = await delivery_payload(
+                session, notification_id, token, min_event_id=min_event_id, arrivals_enabled=arrivals_enabled,
+            )
     if source == "personal":
-        return await deliver_personal(bot, session_factory, notification_id, token, allowed_telegram_ids, min_event_id)
+        return await deliver_personal(
+            bot, session_factory, notification_id, token, allowed_telegram_ids, min_event_id,
+            arrivals_enabled=arrivals_enabled, app_url=app_url, app_url_ios=app_url_ios,
+        )
     if is_low_stock and low_stock_policy is not None:
         return await deliver_low_stock(bot, session_factory, notification_id, token, allowed_telegram_ids,
-                                       min_event_id, policy=low_stock_policy, app_url=app_url)
+                                       min_event_id, policy=low_stock_policy,
+                                       app_url=app_url, app_url_ios=app_url_ios)
     if payload is None:
         result, error, wait = "skipped", "Клиент/подписка/остаток/событие больше не актуальны", None
     elif payload.telegram_id not in allowed_telegram_ids:
@@ -468,14 +545,20 @@ async def deliver_one(
         result, error, wait = "skipped", "Telegram ID отсутствует в тестовом allowlist", None
     else:
         try:
-            await bot.send_message(chat_id=payload.telegram_id, text=format_stock_message(payload))
+            message = format_stock_message(payload)
+            if payload.item_id:
+                await bot.send_message(chat_id=payload.telegram_id, text=message, parse_mode=None,
+                                       reply_markup=stock_action_keyboard(payload.item_id, app_url, app_url_ios),
+                                       request_timeout=10)
+            else:
+                await bot.send_message(chat_id=payload.telegram_id, text=message)
         except (TelegramForbiddenError, TelegramBadRequest) as exc:
             result, error, wait = "skipped", type(exc).__name__, None
         except TelegramRetryAfter as exc:
             result, error, wait = "failed", "TelegramRetryAfter", int(exc.retry_after)
         except Exception as exc:
             logger.exception("Telegram: не удалось доставить stock_notification=%s", notification_id)
-            result, error, wait = "failed", type(exc).__name__, None
+            result, error, wait = "skipped" if payload.arrival else "failed", type(exc).__name__, None
         else:
             result, error, wait = "sent", None, None
     async with session_factory() as session:

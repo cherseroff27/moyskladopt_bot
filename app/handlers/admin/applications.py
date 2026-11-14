@@ -16,6 +16,7 @@ from aiogram.types import (
 
 from app.core.security import is_admin
 from app.db.database import async_session_factory
+from app.ui.formatting import format_msk
 from app.repositories.client import (
     get_client_by_id,
     get_pending_applications,
@@ -240,7 +241,7 @@ async def show_application_detail(
         f"{clean_text(client.organization_name)}\n\n"
         f"Telegram ID: {client.telegram_id}\n"
         f"Дата создания: "
-        f"{client.created_at:%d.%m.%Y %H:%M} UTC\n\n"
+        f"{format_msk(client.created_at)}\n\n"
         "Статус: Ожидает проверки"
     )
 

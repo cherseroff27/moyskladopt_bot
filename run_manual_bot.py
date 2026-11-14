@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from dotenv import dotenv_values
+from app.core.app_links import manual_app_links_environment
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MANUAL_CONFIG = PROJECT_ROOT / ".env.manual"
@@ -39,8 +40,7 @@ def _read_configs() -> tuple[dict, dict]:
 
 
 def _set_manual_environment() -> None:
-    # До этого места запрещены любые импорты app.*, поскольку settings и engine
-    # создаются при импорте модулей.
+    # Настройки и движок БД создаются при импорте и пока не должны быть загружены.
     if "app.core.config" in sys.modules or "app.db.database" in sys.modules:
         _abort("Настройки приложения уже импортированы до выбора тестового режима.")
 
@@ -73,7 +73,7 @@ def _set_manual_environment() -> None:
         "DB_NAME": TEST_DB,
         "BOT_TOKEN": test_token,
         "ADMIN_TELEGRAM_IDS": admins,
-        "ECZ_APP_URL": (manual_env.get("ECZ_APP_URL") or main_env.get("ECZ_APP_URL") or "").strip(),
+        **manual_app_links_environment(main_env, manual_env),
         # По умолчанию ни один запрос к МойСклад не сможет авторизоваться.
         "MOYSKLAD_TOKEN": (main_env.get("MOYSKLAD_TOKEN") or "") if read_live == "1" else "",
     }

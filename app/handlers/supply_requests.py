@@ -27,10 +27,15 @@ from app.services.supply_request_service import (
     create_request, list_own, own_request, parse_quantity, validate_request_id,
 )
 from app.states.supply_request import SupplyRequestStates as S
-from app.ui.client import BTN_REQUEST, BTN_MY_REQUESTS, MENU_LABELS, main_keyboard
+from app.ui.client import BTN_REQUEST, BTN_MY_REQUESTS, MENU_INPUTS, main_keyboard
+from app.ui.formatting import format_msk, format_quantity
 from app.core.security import is_admin
 
 router = Router()
+CONFIRM_PREFIX = "rq:confirm:"
+EXPIRED_CONFIRMATION = (
+    "Кнопка устарела. Подтвердите заявку в последнем сообщении или проверьте «Мои заявки»."
+)
 
 
 def private_message(message: Message) -> bool:
@@ -72,11 +77,11 @@ def warehouses_keyboard() -> Markup:
 
 
 def summary(data: dict) -> str:
-    q = data.get("rq_quantity")
+    q = format_quantity(data["rq_quantity"])
     return (
         "🛒 <b>Проверьте заявку на следующую поставку</b>\n\n"
         f"Товар: <b>{esc(data.get('rq_name'))}</b>\n"
-        f"Количество: <b>{esc(q)} {esc(data.get('rq_unit'))}</b>\n"
+        f"Количество: <b>{q} {esc(data.get('rq_unit'))}</b>\n"
         f"Предпочтительный склад: {esc(WAREHOUSES.get(data.get('rq_warehouse')))}\n"
         f"Комментарий: {esc(data.get('rq_comment') or 'Нет')}\n\n"
         "⚠️ <b>Это запрос на закупку, а не оплаченный заказ или резерв.</b> "
@@ -154,7 +159,7 @@ async def custom_product(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.message.answer("✍️ Введите название нужного товара (3–200 символов):", reply_markup=cancel_keyboard())
 
 
-@router.message(StateFilter(S.product_name, S.quantity, S.comment, S.confirmation), F.text.in_(MENU_LABELS))
+@router.message(StateFilter(S.product_name, S.quantity, S.comment, S.confirmation), F.text.in_(MENU_INPUTS))
 async def request_menu_interrupt(message: Message, state: FSMContext) -> None:
     """Постоянное меню работает и во время заполнения заявки."""
     if not private_message(message):
@@ -230,10 +235,11 @@ async def receive_quantity(message: Message, state: FSMContext) -> None:
 
 
 async def confirm_screen(message: Message, state: FSMContext, note: str | None) -> None:
-    await state.update_data(rq_comment=note)
+    confirmation = token_hex(16)
+    data = await state.update_data(rq_comment=note, rq_confirmation=confirmation)
     await state.set_state(S.confirmation)
-    await message.answer(summary(await state.get_data()), parse_mode="HTML", reply_markup=keyboard(
-        [Button(text="✅ Отправить заявку", callback_data="rq:confirm")],
+    await message.answer(summary(data), parse_mode="HTML", reply_markup=keyboard(
+        [Button(text="✅ Отправить заявку", callback_data=f"{CONFIRM_PREFIX}{confirmation}")],
         [Button(text="❌ Отменить", callback_data="rq:abort")],
     ))
 
@@ -257,12 +263,16 @@ async def receive_comment(message: Message, state: FSMContext) -> None:
     await confirm_screen(message, state, note)
 
 
-@router.callback_query(S.confirmation, F.data == "rq:confirm")
+@router.callback_query(S.confirmation, F.data.startswith(CONFIRM_PREFIX))
 async def confirm_request(callback: CallbackQuery, state: FSMContext) -> None:
     if not private_callback(callback):
         await callback.answer("Только личный чат", show_alert=True)
         return
     data = await state.get_data()
+    confirmation = data.get("rq_confirmation")
+    if not confirmation or callback.data != f"{CONFIRM_PREFIX}{confirmation}":
+        await callback.answer(EXPIRED_CONFIRMATION, show_alert=True)
+        return
     try:
         qty, unit = parse_quantity(f"{data['rq_quantity']} {data['rq_unit']}")
         async with async_session_factory() as session:
@@ -326,7 +336,7 @@ async def show_list(target: Message | CallbackQuery, page: int) -> None:
              "Заявка — запрос для планирования закупок, не резерв и не заказ.\n"]
     for req in entries[:6]:
         lines.append(f"<b>№{req.id}</b> · {esc(req.product_name[:65])}\n"
-                     f"{esc(req.quantity)} {esc(req.unit)} · {esc(STATUSES[req.status])}")
+                     f"{format_quantity(req.quantity)} {esc(req.unit)} · {esc(STATUSES[req.status])}")
         rows.append([Button(text=f"Открыть №{req.id} · {req.product_name[:24]}", callback_data=f"rq:view:{req.id}")])
     if not entries:
         lines.append("Пока нет заявок. Вы можете оставить первую заявку.")
@@ -389,10 +399,10 @@ async def own_detail(callback: CallbackQuery) -> None:
             await callback.answer("Заявка не найдена", show_alert=True)
             return
         lines = [f"🛒 <b>Заявка №{req.id}</b>", f"Товар: <b>{esc(req.product_name)}</b>",
-                 f"Количество: {esc(req.quantity)} {esc(req.unit)}",
+                 f"Количество: {format_quantity(req.quantity)} {esc(req.unit)}",
                  f"Склад: {esc(WAREHOUSES[req.warehouse_code])}",
                  f"Статус: {esc(STATUSES[req.status])}",
-                 f"Создана: {req.created_at:%d.%m.%Y %H:%M} UTC",
+                 f"Создана: {format_msk(req.created_at)}",
                  f"Ваш комментарий: {esc(req.comment or 'Нет')}"]
         if req.staff_comment:
             lines.append(f"Ответ сотрудника: {esc(req.staff_comment)}")
@@ -454,6 +464,6 @@ async def confirm_cancel(callback: CallbackQuery) -> None:
         await callback.answer(str(exc), show_alert=True)
 
 
-@router.callback_query(F.data == "rq:confirm")
+@router.callback_query((F.data == "rq:confirm") | F.data.startswith(CONFIRM_PREFIX))
 async def stale_confirm(callback: CallbackQuery) -> None:
-    await callback.answer("Заявка уже отправлена или заполнение завершено. Проверьте «Мои заявки».", show_alert=True)
+    await callback.answer(EXPIRED_CONFIRMATION, show_alert=True)

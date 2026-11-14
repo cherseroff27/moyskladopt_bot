@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 
 
-async def run(client_id: int, limit: int) -> None:
+async def run(client_id: int | None, limit: int, business_type: str | None = None) -> None:
     if "app.core.config" in sys.modules or "app.db.database" in sys.modules:
         raise RuntimeError("Настройки БД загружены до выбора тестового окружения")
     os.environ.update(DB_HOST="localhost", DB_PORT="55432", DB_NAME="moyskladopt_bot_test_db")
@@ -23,15 +23,27 @@ async def run(client_id: int, limit: int) -> None:
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
             if await session.scalar(text("SELECT current_database()")) != "moyskladopt_bot_test_db":
                 raise RuntimeError("Сервер подтвердил другое имя базы")
-            if not await session.scalar(text(
-                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-                "WHERE table_schema = 'public' AND table_name = 'purchase_history_sync_state' "
-                "AND column_name = 'counterparty_id')"
-            )):
-                raise RuntimeError("Сначала выполните python apply_purchase_history.py --apply")
-            from app.services.purchase_profile_service import load_purchase_profile
+            from app.services.purchase_profile_service import build_profile, load_catalog, load_purchase_profile
+            from app.services.purchase_history_service import MSK
 
-            profile = await load_purchase_profile(session, client_id, limit=limit)
+            if business_type is not None:
+                from app.services.business_catalog import categories_for_business
+
+                if not categories_for_business(business_type):
+                    raise ValueError("Для указанного вида бизнеса пока нет правил подбора")
+                catalog, stamps = await load_catalog(session)
+                profile = build_profile(
+                    today=datetime.now(MSK).date(), business_type=business_type, snapshot_status="preview",
+                    snapshot_period=None, lines=[], catalog=catalog, warehouse_snapshots=stamps, limit=limit,
+                )
+            else:
+                if not await session.scalar(text(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'purchase_history_sync_state' "
+                    "AND column_name = 'counterparty_id')"
+                )):
+                    raise RuntimeError("Сначала выполните python apply_purchase_history.py --apply")
+                profile = await load_purchase_profile(session, client_id, limit=limit)
         print_profile(client_id, profile, limit)
     finally:
         await engine.dispose()
@@ -43,22 +55,24 @@ def print_profile(client_id, profile, limit):
     from app.services.stock_subscription_service import display_quantity
 
     now = datetime.now(timezone.utc)
-    print(f"[C1.2] Клиент #{client_id} · {profile.business_type or 'Вид бизнеса не указан'}")
+    title = f"Клиент #{client_id}" if client_id is not None else "Предпросмотр без клиента"
+    print(f"[C1.2] {title} · {profile.business_type or 'Вид бизнеса не указан'}")
     print("[C1.2] Режим подбора — " + {
         "history": "по истории закупок", "mixed": "по истории и виду бизнеса", "business": "по виду бизнеса",
     }[profile.mode])
     if profile.snapshot_period:
         start, end = profile.snapshot_period
         print(f"[C1.2] Снимок МСК — {start:%d.%m.%Y}–{end - timedelta(days=1):%d.%m.%Y} включительно")
-    else:
+    elif client_id is not None:
         print("[C1.2] " + {
             "missing": "Историю ещё не загружали",
             "unlinked": "Клиент пока без привязки к МойСклад",
             "legacy": "Снимок C1.1 требует повторного импорта для подтверждения привязки",
             "changed": "Привязка изменилась. Импортируйте историю текущего контрагента",
         }[profile.snapshot_status])
-    print("[C1.2] Покрытие истории — " + ", ".join(f"{w.covered} из {w.days} дн." for w in profile.coverage))
-    print(f"[C1.2] Дней с отгрузками за 90 дн. — {profile.purchase_days_90}")
+    if client_id is not None:
+        print("[C1.2] Покрытие истории — " + ", ".join(f"{w.covered} из {w.days} дн." for w in profile.coverage))
+        print(f"[C1.2] Дней с отгрузками за 90 дн. — {profile.purchase_days_90}")
     if profile.categories and profile.mode != "history":
         print("[C1.2] Категории — " + ", ".join(profile.categories))
     print("\nПодборка товаров")
@@ -99,13 +113,17 @@ def print_profile(client_id, profile, limit):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--client-id", required=True, type=int, help="Внутренний ID активного клиента")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--client-id", type=int, help="Внутренний ID активного клиента")
+    mode.add_argument("--business-type", help="Предпросмотр правил без клиента и истории")
     parser.add_argument("--limit", default=10, type=int, help="От 1 до 50 товаров в каждом разделе")
     args = parser.parse_args()
-    if args.client_id <= 0 or not 1 <= args.limit <= 50:
-        parser.error("Укажите положительный ID клиента и лимит от 1 до 50")
+    if args.client_id is not None and args.client_id <= 0:
+        parser.error("Укажите положительный ID клиента")
+    if not 1 <= args.limit <= 50:
+        parser.error("Укажите лимит от 1 до 50")
     try:
-        asyncio.run(run(args.client_id, args.limit))
+        asyncio.run(run(args.client_id, args.limit, args.business_type))
     except (ValueError, RuntimeError) as exc:
         print(f"[C1.2] {exc}", file=sys.stderr)
         return 1

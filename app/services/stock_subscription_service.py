@@ -9,6 +9,8 @@ from sqlalchemy import and_, case, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ui.formatting import format_quantity as display_quantity
+
 from app.models.client import Client
 from app.models.stock import StockItem
 from app.models.stock_subscription import StockSubscription
@@ -46,11 +48,6 @@ def validate_warehouse(value: str) -> str:
     if not isinstance(value, str) or value not in WAREHOUSE_CODES:
         raise ValueError("Неизвестный склад: используйте main или sample")
     return value
-
-
-def display_quantity(value: Decimal) -> str:
-    number = Decimal(value)
-    return format(number.normalize(), "f").replace(".", ",")
 
 
 async def require_active_client(session: AsyncSession, telegram_id: int) -> Client:

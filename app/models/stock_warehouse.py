@@ -9,6 +9,8 @@ from app.db.base import Base
 
 WAREHOUSE_CODES = ("main", "sample")
 WAREHOUSE_NAMES = {"main": "Основной склад", "sample": "Образцовый"}
+RESTOCK_EVENT = "became_available"
+DOCUMENT_ARRIVAL_EVENT = "document_arrival"
 
 
 class WarehouseStockItem(Base):

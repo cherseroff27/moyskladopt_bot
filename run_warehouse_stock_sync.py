@@ -25,6 +25,7 @@ from app.integrations.moysklad.stock_warehouse import (
     validate_store_mapping,
 )
 from app.models.stock_warehouse import WAREHOUSE_NAMES
+from app.services.stock_arrival_notification_service import notification_schema_ready
 from app.services.stock_sync_service import sync_stock_snapshot
 from app.services.stock_warehouse_sync_service import sync_warehouse_snapshot
 from app.services.low_stock_policy import DECREASE_EVENT
@@ -98,7 +99,10 @@ async def main(*, list_stores: bool, apply: bool) -> None:
         async with async_session_factory() as session:
             async with session.begin():
                 global_summary = await sync_stock_snapshot(session, catalog, apply=apply)
-                summary = await sync_warehouse_snapshot(session, catalog, quantities, apply=apply)
+                track_restock = apply and await notification_schema_ready(session)
+                summary = await sync_warehouse_snapshot(
+                    session, catalog, quantities, apply=apply, record_restock_windows=track_restock,
+                )
 
         print("[WAREHOUSE] Режим:", "СОХРАНЕНИЕ В ТЕСТОВУЮ БД" if apply else "ПРОСМОТР (без записи)")
         print("[WAREHOUSE] Первый снимок складов:", ", ".join(summary.first_warehouses) or "нет")

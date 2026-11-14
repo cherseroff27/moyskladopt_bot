@@ -16,9 +16,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime
-from decimal import Decimal
-
 from run_stock_notifications import TEST_DB, configure_safety
 
 
@@ -37,10 +34,15 @@ JOIN stock_items AS i ON i.moysklad_id = s.moysklad_id
 JOIN stock_warehouse_items AS w
   ON w.moysklad_id = s.moysklad_id
  AND w.warehouse_code = s.warehouse_code
+JOIN stock_warehouse_sync_state AS sync
+  ON sync.warehouse_code = w.warehouse_code
 WHERE c.telegram_id = :telegram_id
   AND c.registration_status = 'active'
   AND s.created_at <= CURRENT_TIMESTAMP
   AND w.free_on_hand > 0
+  AND sync.completed_runs > 0
+  AND sync.last_completed_at BETWEEN CURRENT_TIMESTAMP - CAST(:freshness AS interval) AND CURRENT_TIMESTAMP
+  AND w.last_seen_at >= sync.last_completed_at
   AND s.warehouse_code IN ('main', 'sample')
   AND NOT EXISTS (
       SELECT 1
@@ -78,6 +80,7 @@ RETURNING id, detected_at
 async def run(telegram_id: int, apply: bool) -> None:
     from sqlalchemy import text
     from app.db.database import engine
+    from app.services.stock_warehouse_sync_service import STOCK_FRESHNESS
 
     try:
         async with engine.begin() as conn:
@@ -88,12 +91,12 @@ async def run(telegram_id: int, apply: bool) -> None:
                 # Защита от двух одновременных запусков этого демонстратора.
                 await conn.execute(text("SELECT pg_advisory_xact_lock(2026110204)"))
             row = (await conn.execute(
-                text(CANDIDATE_SQL), {"telegram_id": telegram_id}
+                text(CANDIDATE_SQL), {"telegram_id": telegram_id, "freshness": STOCK_FRESHNESS}
             )).mappings().first()
             if row is None:
                 print("[DEMO] Подходящая подписка не найдена.")
                 print("[DEMO] Нужны active-клиент из allowlist, подписка на один из двух складов")
-                print("[DEMO] и положительный остаток. Либо событие уже создавалось за последний час.")
+                print("[DEMO] и положительный остаток в свежем снимке. Либо событие уже создавалось за последний час.")
                 print("[DEMO] Ничего не изменено.")
                 return
 

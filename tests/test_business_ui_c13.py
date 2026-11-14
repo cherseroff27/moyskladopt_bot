@@ -14,7 +14,7 @@ NOW = datetime(2026, 11, 13, 7, tzinfo=timezone.utc)
 PRODUCT_ID = str(UUID(int=1))
 
 
-def profile_for(names, *, stamps=None, business="Пищевое производство"):
+def profile_for(names, *, stamps=None, business="Ресторан"):
     catalog = {}
     for index, name in enumerate(names, 1):
         item_id = str(UUID(int=index))
@@ -27,12 +27,20 @@ def profile_for(names, *, stamps=None, business="Пищевое производ
 class BusinessViewTests(unittest.TestCase):
     def test_real_examples_match_product_type(self):
         profile = profile_for(["Дрожжи для кулича", "Горбуша в томат соусе 250гр ГОСТ",
-                               "Вилка Крафт Био 52165", "Соус томатный", "Контейнер крафт"])
+                               "Вилка Крафт Био 52165", "Соус томатный", "Контейнер крафт",
+                               "Соусник с крышкой", "Рисовая бумага для спринг-роллов"])
         recommendations = {entry.product.name: entry.reason for entry in profile.recommendations}
         self.assertNotIn("Вилка Крафт Био 52165", recommendations)
         self.assertIn("Мясо, рыба и морепродукты", recommendations["Горбуша в томат соусе 250гр ГОСТ"])
         self.assertIn("Соусы и заправки", recommendations["Соус томатный"])
         self.assertIn("Упаковка для еды", recommendations["Контейнер крафт"])
+        self.assertIn("Упаковка для еды", recommendations["Соусник с крышкой"])
+        self.assertNotIn("Рисовая бумага для спринг-роллов", recommendations)
+
+    def test_generic_food_production_avoids_specialty_ingredients(self):
+        profile = profile_for(["Дрожжи для кулича", "Горбуша в томате", "Соус томатный",
+                               "Контейнер крафт"], business="Пищевое производство")
+        self.assertEqual([item.product.name for item in profile.recommendations], ["Контейнер крафт"])
 
     def test_button_added_to_active_menu(self):
         self.assertIn(BTN_BUSINESS, {button.text for row in main_keyboard().keyboard for button in row})

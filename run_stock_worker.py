@@ -32,7 +32,7 @@ TEST_DB = "moyskladopt_bot_test_db"
 MAIN_STORE_ID = "597d79fe-a94b-11ed-0a80-0e7e001434de"
 SAMPLE_STORE_ID = "381130f4-5c06-11f1-0a80-0caf00173abd"
 TOKEN_RE = re.compile(r"^(\d+):[A-Za-z0-9_-]{20,}$")
-CHILD_TIMEOUTS = {"sync": 240, "prepare": 90, "send": 120, "preview": 240, "status": 90}
+CHILD_TIMEOUTS = {"sync": 240, "arrivals": 240, "prepare": 90, "send": 120, "preview": 240, "status": 90}
 
 
 class WorkerError(RuntimeError):
@@ -111,7 +111,7 @@ def safe_subprocess_env(*, root: Path = ROOT) -> dict[str, str]:
 def summary_lines(output: str) -> list[str]:
     """Отсекаем многотысячный SQL echo. Полные ошибки покажем при сбое."""
     return [line.strip() for line in output.splitlines()
-            if line.lstrip().startswith(("[WAREHOUSE]", "[NOTIFY]"))]
+            if line.lstrip().startswith(("[WAREHOUSE]", "[ARRIVALS]", "[NOTIFY]"))]
 
 
 def invoke_step(name: str, args: list[str], *, timeout: int, root: Path = ROOT) -> None:
@@ -143,6 +143,9 @@ def run_cycle(*, dry_run: bool = False, root: Path = ROOT) -> None:
         invoke_step("preview", ["run_warehouse_stock_sync.py"], timeout=CHILD_TIMEOUTS["preview"], root=root)
         invoke_step("status", ["run_stock_notifications.py"], timeout=CHILD_TIMEOUTS["status"], root=root)
     else:
+        if (root / "run_stock_arrivals_sync.py").is_file():
+            invoke_step("arrivals", ["run_stock_arrivals_sync.py", "--worker", "--days", "2"],
+                        timeout=CHILD_TIMEOUTS["arrivals"], root=root)
         invoke_step("sync", ["run_warehouse_stock_sync.py", "--apply"], timeout=CHILD_TIMEOUTS["sync"], root=root)
         invoke_step("prepare", ["run_stock_notifications.py", "--prepare"], timeout=CHILD_TIMEOUTS["prepare"], root=root)
         invoke_step("send", ["run_stock_notifications.py", "--send", "--limit", "5"], timeout=CHILD_TIMEOUTS["send"], root=root)
