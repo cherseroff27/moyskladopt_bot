@@ -60,3 +60,14 @@ class AdminDesignTests(unittest.TestCase):
             self.assertIn("hidden", self.ids[name])
         for name in ("batch-add", "batch-none", "batch-defer"):
             self.assertIn("disabled", self.ids[name])
+
+    def test_sorting_station_session_metrics_and_focus(self):
+        for name in ("class-session", "class-combo", "class-best", "class-combo-next",
+                     "class-combo-panel", "class-combo-progress", "class-particles", "class-focus"):
+            self.assertIn(name, self.ids)
+        self.assertEqual(self.ids["class-focus"]["aria-pressed"], "false")
+        self.assertEqual(self.ids["class-combo-progress"]["value"], "0")
+        self.assertIn("aria-label", self.ids["class-combo-progress"])
+        self.assertEqual(self.ids["class-particles"]["aria-hidden"], "true")
+        classes = {name for _, attrs in self.markup.tags for name in attrs.get("class", "").split()}
+        self.assertTrue({"conveyor-stage", "belt-track", "station-shortcuts", "station-console"} <= classes)

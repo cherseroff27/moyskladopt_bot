@@ -15,6 +15,8 @@ class Element {
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=[...nodes];}
   setAttribute(k,v){this.attributes[k]=String(v);}
+  getAttribute(k){return this.attributes[k]??null;}
+  click(){if(!this.disabled)this.fire('click');}
   addEventListener(name,fn){this.events[name]=fn;}
   querySelectorAll(selector){
     const queries=selector.split(',').map(s=>s.trim());
@@ -54,7 +56,7 @@ const items=[1,2,3].map(i=>({item_id:String(i),name:'Товар '+i,status:'new'
 async function flush(){for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r));}
 (async()=>{
   const {nodes,doc}=createDOM(), $=id=>nodes[id], events=[], writes=[], window=new Element('window');
-  let fail=false;
+  let fail=false, noop=false;
   window.confirm=()=>true;
   window.EVisual=new Proxy({},{get:(_,key)=>(...args)=>{events.push({key,args});return key==='icon'?new Element('svg'):undefined;}});
   const data=async(url,opt)=>{
@@ -66,32 +68,51 @@ async function flush(){for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))
       const body=JSON.parse(opt.body);writes.push({url,body});
       if(fail)return {error:'Тестовый сбой',failed:true};
       if(url==='/api/classification/batch')return {changed:body.items.length,unchanged:0};
-      return {status:body.status,version:body.version+1};
+      return {status:body.status,version:body.version+(noop?0:1)};
     }
     return items.find(i=>url.endsWith('/'+i.item_id));
   };
   const ctx=vm.createContext({window,document:doc,console,setTimeout,clearTimeout,URLSearchParams,Intl,
     fetch:async(url,opt)=>{const d=await data(url,opt);return {ok:!d.failed,status:d.failed?500:200,json:async()=>d};}});
   vm.runInContext(fs.readFileSync(path.join(web,'classification.js'),'utf8'),ctx);
+  $('classification-section').hidden=false;
   window.EClassification.start({can_reset:false});await flush();
   assert.equal($('class-percent').textContent,'40%');
   assert.equal($('queue').children.length,3);
   assert($('admin-reset').hidden);
   assert.equal($('single-count').textContent,'Выбрано: 0');
-  $('baskets').children[0].fire('click');
+  assert.equal($('class-session').textContent,'0');
+  assert.equal($('class-combo').textContent,'×0');
+  assert.equal($('baskets').children[0].querySelector('kbd').textContent,'1');
+  doc.fire('keydown',{code:'Digit1',target:{closest:()=>true}});
+  doc.fire('keydown',{code:'Digit1',repeat:true});
+  assert.equal($('single-count').textContent,'Выбрано: 0');
+  doc.fire('keydown',{code:'Digit1'});
   $('baskets').children[1].fire('click');
   assert.equal($('single-count').textContent,'Выбрано: 2');
   assert.equal(writes.length,0);
+  assert.equal($('baskets').children[0].querySelector('.crate-load').hidden,false);
+  assert.equal($('baskets').children[0].querySelector('.crate-load-text').textContent,'Товар 1');
   assert.equal(events.filter(x=>x.key==='confirmed').length,0);
   assert.equal($('baskets').children[0].attributes['aria-pressed'],'true');
   fail=true;$('save').fire('click');await flush();
   assert.match($('message').textContent,/Тестовый сбой/);
   assert.equal(events.filter(x=>x.key==='confirmed').length,0);
   assert.equal($('single-count').textContent,'Выбрано: 2');
-  fail=false;$('save').fire('click');await flush();
+  assert.equal($('class-combo').textContent,'×0');
+  fail=false;doc.fire('keydown',{code:'Enter',ctrlKey:true});await flush();
   assert.deepEqual(writes.at(-1).body.business_codes,['bakery','cafe']);
   assert.equal(events.filter(x=>x.key==='confirmed').length,1);
-  $('class-batch-mode').fire('click');await flush();
+  assert.equal($('class-session').textContent,'1');
+  assert.equal($('class-combo').textContent,'×1');
+  assert.equal($('class-best').textContent,'1');
+  assert.equal($('class-combo-progress').value,1);
+  assert.match($('product').querySelector('h2').textContent,/Товар 2/);
+  doc.fire('keydown',{code:'ArrowRight'});await flush();
+  assert.match($('product').querySelector('h2').textContent,/Товар 3/);
+  $('class-focus').fire('click');assert.equal($('class-focus').attributes['aria-pressed'],'true');
+  doc.fire('keydown',{code:'Escape'});assert.equal($('class-focus').attributes['aria-pressed'],'false');
+  doc.fire('keydown',{code:'KeyG'});await flush();
   $('queue').children[0].fire('click');$('queue').children[2].fire('click',{shiftKey:true});
   assert.equal($('batch-count').textContent,'Выбрано: 3 из 100');
   assert.equal($('batch-drag').draggable,true);
@@ -103,12 +124,34 @@ async function flush(){for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))
   // No POST until explicit confirmation / save, even after drag.
   assert.equal(writes.length,2);
   assert.equal($('batch-baskets').children[0].attributes['aria-pressed'],'true');
-  $('batch-add').fire('click');await flush();
+  assert.equal($('batch-baskets').children[0].querySelector('.crate-load-text').textContent,'Группа: 3');
+  doc.fire('keydown',{code:'Enter',ctrlKey:true});await flush();
   assert.equal(writes.at(-1).url,'/api/classification/batch');
   assert.deepEqual(writes.at(-1).body.items,[{item_id:'1',version:0},{item_id:'2',version:0},{item_id:'3',version:0}]);
   assert.deepEqual(writes.at(-1).body.business_codes,['bakery']);
   assert.equal(events.filter(x=>x.key==='confirmed').length,2);
   assert.equal($('batch-count').textContent,'Выбрано: 0 из 100');
   assert.equal($('batch-drag').draggable,false);
-  console.log('OK: real catalog progress, basket clicks, failed/successful write, Shift and group drag, confirmed batch and effect boundaries');
+  assert.equal($('class-session').textContent,'4');
+  assert.equal($('class-combo').textContent,'×2');
+  doc.fire('keydown',{code:'KeyG'});await flush();
+  doc.fire('keydown',{code:'Digit1'});
+  doc.fire('keydown',{code:'Enter',ctrlKey:true});await flush();
+  assert.equal($('class-combo').textContent,'×3');
+  assert.equal($('class-combo-panel').dataset.level,'hot');
+  assert.equal(events.filter(x=>x.key==='stationCombo'&&x.args[2]===true).length,1);
+  // A no-op is not a new game point; a failed write preserves the actual changed count.
+  noop=true;doc.fire('keydown',{code:'Digit1'});
+  doc.fire('keydown',{code:'Enter',ctrlKey:true});await flush();
+  assert.equal($('class-session').textContent,'5');
+  assert.equal($('class-combo').textContent,'×0');
+  assert.equal($('class-best').textContent,'3');
+  noop=false;doc.fire('keydown',{code:'Digit1'});
+  doc.fire('keydown',{code:'Enter',ctrlKey:true});await flush();
+  assert.equal($('class-combo').textContent,'×1');
+  fail=true;doc.fire('keydown',{code:'Digit1'});
+  doc.fire('keydown',{code:'Enter',ctrlKey:true});await flush();
+  assert.equal($('class-combo').textContent,'×0');
+  assert.equal($('class-session').textContent,'6');
+  console.log('OK: catalog progress, real session/combo counts, keyboard/focus, physical crate load, no-op/failure, Shift and atomic group drag');
 })().catch(err=>{console.error(err);process.exitCode=1;});

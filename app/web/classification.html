@@ -1,18 +1,27 @@
 <section id="classification-section" class="content classification" aria-labelledby="classification-title" hidden>
   <div class="heading classification-heading">
-    <div><h1 id="classification-title">Классификация товаров</h1>
-      <p>Распределяйте товары по корзинам видов бизнеса.</p></div>
-    <button id="class-effects" class="effects-button" type="button" aria-pressed="true"><span data-icon="Sparkles" aria-hidden="true">✦</span><span class="effects-label">Эффекты включены</span></button>
+    <div><h1 id="classification-title">Станция сортировки</h1>
+      <p>Классификация товаров для персональных подборок ЕЦЗ</p></div>
+    <div class="station-tools">
+      <button id="class-focus" type="button" aria-pressed="false" title="Развернуть станцию; Esc возвращает навигацию"><span data-icon="PanelTop" aria-hidden="true"></span><span class="focus-label">Развернуть станцию</span></button>
+      <button id="class-effects" class="effects-button" type="button" aria-pressed="true"><span data-icon="Sparkles" aria-hidden="true">✦</span><span class="effects-label">Эффекты включены</span></button>
+    </div>
   </div>
   <section class="classification-summary" aria-label="Прогресс разметки рабочего каталога">
-    <div class="classification-summary-main">
-      <div id="class-ring" class="class-ring" aria-hidden="true"><div><strong id="class-percent">—</strong><small>готово</small></div></div>
-      <div class="summary-description">
-        <h2>Рабочий каталог</h2>
-        <p id="class-progress-text" role="status">Загрузка прогресса…</p>
-        <progress id="class-progress" max="1" value="0" aria-label="Доля окончательно обработанных товаров"></progress>
+    <div class="station-console">
+      <div class="classification-summary-main">
+        <div id="class-ring" class="class-ring" aria-hidden="true"><div><strong id="class-percent">—</strong><small>готово</small></div></div>
+        <div class="summary-description">
+          <h2>Рабочий каталог</h2>
+          <p id="class-progress-text" role="status">Загрузка прогресса…</p>
+          <progress id="class-progress" max="1" value="0" aria-label="Доля окончательно обработанных товаров"></progress>
+        </div>
+        <button id="class-refresh" class="summary-refresh" type="button" aria-label="Обновить рабочий каталог" title="Обновить"><span data-icon="RefreshCw" aria-hidden="true">↻</span></button>
       </div>
-      <button id="class-refresh" class="summary-refresh" type="button"><span data-icon="RefreshCw" aria-hidden="true">↻</span> Обновить</button>
+      <div class="session-console" aria-label="Результаты текущего сеанса">
+        <div class="session-counter"><span>Изменений за сеанс</span><strong id="class-session">0</strong><small>Подтверждённых сервером</small></div>
+        <div class="combo-console" id="class-combo-panel"><div class="combo-main"><span data-icon="Flame" aria-hidden="true">✦</span><div><span class="combo-label">Комбо</span><strong id="class-combo">×0</strong></div></div><div class="combo-info"><span id="class-combo-next">Первое решение</span><small>Лучшая серия: <strong id="class-best">0</strong></small><progress id="class-combo-progress" max="3" value="0" aria-label="Прогресс текущей серии"></progress></div><div id="class-particles" class="class-particles" aria-hidden="true"></div></div>
+      </div>
     </div>
     <div class="classification-metrics">
       <button type="button" class="classification-metric" data-status="all"><span class="metric-icon" data-icon="Boxes" aria-hidden="true"></span><span>Всего</span><strong id="metric-all">—</strong></button>
@@ -24,7 +33,7 @@
   </section>
   <div class="classification-controls">
     <form id="class-filters" class="toolbar">
-      <label class="catalog-search">Найти товар<span class="catalog-search-input"><span data-icon="Search" aria-hidden="true"></span><input id="search" type="search" maxlength="80" placeholder="Название или артикул" autocomplete="off"></span></label>
+      <label class="catalog-search">Поиск на линии<span class="catalog-search-input"><span data-icon="Search" aria-hidden="true"></span><input id="search" type="search" maxlength="80" placeholder="Название или артикул" autocomplete="off"></span></label>
       <label>Очередь<select id="filter"><option value="new">Новые</option><option value="classified">Размеченные</option><option value="none">Без категории</option><option value="deferred">Отложенные</option><option value="all">Все</option></select></label>
       <button class="primary-button" type="submit">Найти</button>
     </form>
@@ -33,28 +42,28 @@
       <p id="batch-hint" class="muted" hidden>Щелчок, Shift или рамка мыши. Можно выбирать на нескольких страницах (до 100 товаров).</p>
     </div>
   </div>
+  <div class="station-shortcuts" aria-label="Горячие клавиши"><span><kbd>1</kbd>…<kbd>0</kbd> <kbd>−</kbd> <kbd>=</kbd> Корзины</span><span><kbd>Ctrl</kbd>+<kbd>Enter</kbd> Сохранить</span><span><kbd>←</kbd><kbd>→</kbd> Товар рядом</span><span><kbd>G</kbd> Режим группы</span><span><kbd>N</kbd> Без категории</span><span><kbd>D</kbd> Отложить</span></div>
   <p id="message" role="status" aria-live="polite"></p>
   <div id="class-workbench" class="classification-workbench">
     <div id="class-single-workspace" class="classification-workspace">
       <section class="active-area" aria-label="Текущий товар">
-        <div class="workbench-heading"><h2><span data-icon="Package" aria-hidden="true"></span> Текущий товар</h2><span class="drag-help"><span data-icon="Hand" aria-hidden="true"></span> Перетащите в корзину</span></div>
-        <div id="product" class="product"><p class="muted">Загружаем товары…</p></div>
+        <div class="workbench-heading"><h2><span data-icon="Package" aria-hidden="true"></span> На конвейере</h2><span class="drag-help"><span data-icon="Hand" aria-hidden="true"></span> Перетащите в корзину</span></div>
+        <div class="conveyor-stage"><div class="belt-track" aria-hidden="true"></div><div id="product" class="product"><p class="muted">Загружаем товары…</p></div><div class="belt-edge" aria-hidden="true"></div></div>
         <div class="actions">
-          <button id="save" class="primary-button save-action" type="button" disabled><span data-icon="CheckCheck" aria-hidden="true">✓</span> Сохранить корзины и дальше</button>
-          <button id="none" type="button" disabled><span data-icon="Tag" aria-hidden="true"></span> Нет подходящей корзины</button>
-          <button id="defer" type="button" disabled><span data-icon="Clock" aria-hidden="true"></span> Отложить</button>
+          <button id="save" class="primary-button save-action" type="button" disabled><span data-icon="CheckCheck" aria-hidden="true">✓</span> Сохранить и следующий <kbd>Ctrl+↵</kbd></button>
+          <button id="none" type="button" disabled><span data-icon="Tag" aria-hidden="true"></span> Нет подходящей корзины <kbd>N</kbd></button>
+          <button id="defer" type="button" disabled><span data-icon="Clock" aria-hidden="true"></span> Отложить <kbd>D</kbd></button>
         </div>
-        <label class="note">Заметка<textarea id="note" maxlength="500" placeholder="Необязательно" disabled></textarea></label>
-        <details><summary><span data-icon="History" aria-hidden="true"></span> История товара</summary><div id="history"></div></details>
+        <details class="product-details-drawer"><summary><span data-icon="History" aria-hidden="true"></span> Заметка и история</summary><label class="note">Заметка<textarea id="note" maxlength="500" placeholder="Необязательно" disabled></textarea></label><div id="history"></div></details>
       </section>
       <section class="basket-area" aria-label="Корзины видов бизнеса">
-        <div class="workbench-heading"><h2><span data-icon="ShoppingBasket" aria-hidden="true"></span> Корзины для товара</h2><strong id="single-count" class="selection-chip" aria-live="polite">Выбрано: 0</strong></div>
-        <p class="hint">Нажмите или перетащите товар в одну или несколько корзин. Затем сохраните выбор.</p>
+        <div class="workbench-heading"><h2><span data-icon="ShoppingBasket" aria-hidden="true"></span> Пункт назначения</h2><strong id="single-count" class="selection-chip" aria-live="polite">Выбрано: 0</strong></div>
+        <p class="hint">Перетащите товар в корзину, нажмите на неё или используйте клавишу, указанную на корзине. Изменения вступят в силу после сохранения.</p>
         <div id="baskets" class="baskets"></div>
       </section>
     </div>
     <section class="up-next" aria-label="Очередь товаров">
-      <div class="workbench-heading"><h2><span data-icon="Grid2X2" aria-hidden="true"></span> Очередь товаров</h2><span id="queue-count" class="muted"></span></div>
+      <div class="workbench-heading"><h2><span data-icon="Grid2X2" aria-hidden="true"></span> Лента товаров</h2><span id="queue-count" class="muted"></span></div>
       <div id="batch-toolbar" class="batch-toolbar" hidden>
         <strong id="batch-count" class="selection-chip" role="status" aria-live="polite">Выбрано: 0</strong>
         <span id="batch-drag" class="group-drag" draggable="false" aria-disabled="true"><span data-icon="Hand" aria-hidden="true"></span> Перетащить группу</span>
@@ -68,13 +77,13 @@
       <nav class="pager" aria-label="Страницы каталога"><button id="prev" type="button" disabled><span data-icon="ArrowLeft" aria-hidden="true">←</span> Назад</button><span id="page"></span><button id="next" type="button" disabled>Далее <span data-icon="ArrowRight" aria-hidden="true">→</span></button></nav>
     </section>
     <section id="batch-panel" class="batch-panel" hidden aria-labelledby="batch-title">
-      <div class="workbench-heading"><h2 id="batch-title"><span data-icon="ShoppingBasket" aria-hidden="true"></span> Корзины для группы</h2><strong id="batch-basket-count" class="selection-chip" aria-live="polite">Корзин: 0</strong></div>
+      <div class="workbench-heading"><h2 id="batch-title"><span data-icon="ShoppingBasket" aria-hidden="true"></span> Пункт назначения · группа</h2><strong id="batch-basket-count" class="selection-chip" aria-live="polite">Корзин: 0</strong></div>
       <p class="hint">Выберите корзины и примените решение сразу ко всей выделенной группе. Прежние назначения и заметки сохраняются.</p>
       <div id="batch-baskets" class="baskets"></div>
       <div class="batch-actions">
-        <button id="batch-add" class="primary-button" type="button" disabled><span data-icon="CheckCheck" aria-hidden="true"></span> Добавить в корзины</button>
-        <button id="batch-none" type="button" disabled>Без категории</button>
-        <button id="batch-defer" type="button" disabled>Отложить</button>
+        <button id="batch-add" class="primary-button" type="button" disabled><span data-icon="CheckCheck" aria-hidden="true"></span> Добавить в корзины <kbd>Ctrl+↵</kbd></button>
+        <button id="batch-none" type="button" disabled>Без категории <kbd>N</kbd></button>
+        <button id="batch-defer" type="button" disabled>Отложить <kbd>D</kbd></button>
       </div>
       <p class="hint">«Без категории» и «Отложить» доступны только для товаров без назначенных корзин.</p>
       <p id="batch-message" role="status" aria-live="polite"></p>

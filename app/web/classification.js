@@ -10,6 +10,27 @@ window.EClassification = (() => {
   };
   let searchTimer, marquee = null, suppressClick = false, groupDragging = false;
   const BATCH_LIMIT = 100;
+  const keys=['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8','Digit9','Digit0','Minus','Equal'];
+  const keyLabels=['1','2','3','4','5','6','7','8','9','0','−','='];
+  let changes=0, combo=0, best=0, lastPresentedId=null;
+  function renderSession() {
+    const next=combo<3?3:combo<5?5:combo<10?10:(Math.floor(combo/5)+1)*5;
+    $('class-session').textContent=number.format(changes);
+    $('class-combo').textContent='×'+number.format(combo);
+    $('class-best').textContent=number.format(best);
+    $('class-combo-next').textContent=combo?'До ×'+next+': '+(next-combo):'Первое решение';
+    $('class-combo-progress').max=next;
+    $('class-combo-progress').value=combo;
+    $('class-combo-panel').dataset.level=combo>=10?'max':combo>=3?'hot':'base';
+  }
+  function breakSeries() { combo=0; renderSession(); }
+  function recordDecision(count, complete) {
+    changes+=count;
+    combo=count>0&&complete?combo+1:0;
+    best=Math.max(best,combo);
+    renderSession();
+    if(count>0&&complete) visual('stationCombo',$('class-combo-panel'),combo,combo===3||combo===5||combo%5===0);
+  }
   const labels = {new:'Новый', classified:'Размечен', none:'Без категории', deferred:'Отложен'};
   const icons = {restaurant:'Utensils', cafe:'Coffee', coffee_shop:'CupSoda', fastfood:'Sandwich',
     confectionery_production:'Factory', confectioners:'CakeSlice', bakery:'Croissant', grocery:'ShoppingBasket',
@@ -65,7 +86,7 @@ window.EClassification = (() => {
   }
   function clearSingle() { state.current = null; state.selected.clear(); }
   function clearBatch() { state.batchItems.clear(); state.batchCodes.clear(); state.anchor = null; groupDragging=false; }
-  function discard() { clearSingle(); clearBatch(); }
+  function discard() { clearSingle(); clearBatch(); changes=combo=best=0; renderSession(); setFocus(false); }
   function controls() {
     const root = $('classification-section'), busy = state.busy, hasItem = Boolean(state.current);
     root.setAttribute('aria-busy', String(busy));
@@ -97,17 +118,34 @@ window.EClassification = (() => {
   function basketButton(business, single) {
     const button=node('button','','basket');
     button.type='button'; button.dataset.code=business.code;
+    const index=state.businesses.filter(row=>row.assignable).findIndex(row=>row.code===business.code);
+    const top=node('span',undefined,'basket-top');
+    if(index<keys.length) {
+      top.append(node('kbd',keyLabels[index]));
+      button.setAttribute('aria-keyshortcuts',keyLabels[index]==='−'?'-':keyLabels[index]);
+    }
+    const check=node('span',undefined,'basket-check'), tick=visual('icon','Check');
+    check.setAttribute('aria-hidden','true');
+    if(tick) check.append(tick); else check.textContent='✓';
+    top.append(check);
+    const mouth=node('span',undefined,'crate-mouth'),load=node('span',undefined,'crate-load');
+    load.hidden=true;load.setAttribute('aria-hidden','true');
+    const packageIcon=visual('icon','Package'); if(packageIcon)load.append(packageIcon);
+    load.append(node('span','','crate-load-text'));mouth.append(load);
+    const front=node('span',undefined,'crate-front');
     const badge=node('span',undefined,'basket-icon'), glyph=visual('icon',icons[business.code]||'Package');
     badge.setAttribute('aria-hidden','true');
     if(glyph) badge.append(glyph); else badge.textContent='▣';
     const label=node('span',undefined,'basket-label');
-    label.append(node('strong',business.name));
-    if(single) label.append(node('small','Нажмите или перетащите'));
-    const check=node('span',undefined,'basket-check'), tick=visual('icon','Check');
-    check.setAttribute('aria-hidden','true');
-    if(tick) check.append(tick); else check.textContent='✓';
-    button.append(badge,label,check);
+    label.append(node('strong',business.name),node('small',single?'Нажмите или перетащите':'Выберите для группы'));
+    front.append(badge,label);
+    button.append(top,mouth,front);
     return button;
+  }
+  function fillCrate(button,chosen,text) {
+    const load=button.querySelector('.crate-load');
+    load.hidden=!chosen;
+    load.querySelector('.crate-load-text').textContent=chosen?text:'';
   }
   function updateSingleBaskets() {
     $('single-count').textContent='Выбрано: '+state.selected.size;
@@ -115,8 +153,8 @@ window.EClassification = (() => {
       const chosen=state.selected.has(button.dataset.code);
       button.classList.toggle('selected',chosen);
       button.setAttribute('aria-pressed',String(chosen));
-      button.querySelector('small').textContent=chosen?'Выбрано · не сохранено':'Нажмите или перетащите';
-      // A loaded assignment is not a new unsaved selection.
+      fillCrate(button,chosen,state.current?.name||'');
+      button.querySelector('small').textContent=chosen?'На сохранение':'Нажмите или перетащите';
       if(chosen && state.current?.business_codes.includes(button.dataset.code)) button.querySelector('small').textContent='Товар в корзине';
     }
     controls();
@@ -188,6 +226,7 @@ window.EClassification = (() => {
     $('queue-count').textContent='На странице: '+number.format(state.rows.length);
     area.classList.toggle('batch-selection',state.batch);
     if (state.batch) updateBatch();
+    else visual('alignQueue',area,[...area.children].find(card=>card.dataset.itemId===state.current?.item_id));
     controls();
   }
   function renderItem(item, history) {
@@ -214,6 +253,11 @@ window.EClassification = (() => {
         (names || labels[entry.after.status]) + (entry.after.note ? ' · ' + entry.after.note : ''),'history-row'));
     }
     renderBaskets(); renderQueue();
+    if(lastPresentedId!==item.item_id) {
+      const follow=lastPresentedId!==null;
+      lastPresentedId=item.item_id;
+      visual('conveyor',area,area.parentElement?.querySelector('.belt-track'),follow);
+    }
   }
   function clearItem(text) {
     clearSingle(); $('note').value = ''; $('history').replaceChildren();
@@ -300,6 +344,7 @@ window.EClassification = (() => {
         saved = await api('/api/items/'+encodeURIComponent(item.item_id),{
           status,version:item.version,business_codes:status==='classified'?[...state.selected]:[],note:$('note').value});
       } catch(error) {
+        breakSeries();
         if (!error.conflict) throw error;
         clearItem('Карточка устарела. Обновите очередь.');
         try { await loadQueue(state.status,state.query,state.offset,item.item_id); }
@@ -308,7 +353,10 @@ window.EClassification = (() => {
         await refreshSummary(); return;
       }
       // A fulfilled POST means the transaction has committed. A failed or conflicting write never celebrates.
-      visual('confirmed','Сохранено: '+labels[saved.status],saved.version>item.version && saved.status!=='deferred');
+      const changed=Number.isSafeInteger(saved.version)&&saved.version>item.version?1:0;
+      const complete=saved.status==='classified'||saved.status==='none';
+      recordDecision(changed,complete);
+      visual('confirmed','Сохранено: '+labels[saved.status],changed>0&&complete);
       clearItem('Сохранено. Загружаем следующий товар…');
       await refreshSummary();
       try {
@@ -328,6 +376,7 @@ window.EClassification = (() => {
         '? История сохранится. Для подтверждения введите СБРОСИТЬ ВСЁ:');
       if (entered !== 'СБРОСИТЬ ВСЁ') return;
       const result = await api('/api/reset-all',{confirmation:'СБРОСИТЬ ВСЁ',expected_changed:preview.changed});
+      changes=combo=best=0; renderSession();
       state.rows=[]; state.status='new'; state.query=''; state.offset=0; state.hasNext=false; appliedFilters();
       clearItem('Классификация сброшена. Загружаем очередь…');
       await refreshSummary();
@@ -368,6 +417,8 @@ window.EClassification = (() => {
       const chosen=state.batchCodes.has(button.dataset.code);
       button.classList.toggle('selected',chosen);
       button.setAttribute('aria-pressed',String(chosen));
+      fillCrate(button,chosen&&count>0,'Группа: '+number.format(count));
+      button.querySelector('small').textContent=chosen?'К назначению':'Выберите для группы';
     }
     controls();
   }
@@ -379,7 +430,7 @@ window.EClassification = (() => {
         if(state.busy||!state.batch) return;
         const chosen=!state.batchCodes.has(business.code);
         if(chosen) state.batchCodes.add(business.code); else state.batchCodes.delete(business.code);
-        updateBatch(); visual('basketPulse',button,chosen,null);
+        updateBatch(); visual('basketPulse',button,chosen,state.batchItems.size?$('batch-drag'):null);
       });
       button.addEventListener('dragover',event=>{
         if(state.batch && !state.busy && groupDragging && state.batchItems.size &&
@@ -454,6 +505,7 @@ window.EClassification = (() => {
           action,business_codes:action==='add'?[...state.batchCodes]:[],
         });
       } catch(error) {
+        breakSeries();
         if(error.conflict) {
           clearBatch(); updateBatch();
           try { await loadQueue(); } catch {}
@@ -464,6 +516,7 @@ window.EClassification = (() => {
       }
       clearBatch(); updateBatch();
       const saved='Изменено: '+result.changed+'; уже соответствовали: '+result.unchanged+'.';
+      recordDecision(Number.isSafeInteger(result.changed)&&result.changed>=0?result.changed:0,action!=='deferred');
       visual('confirmed',result.changed>0?'Группа сохранена · изменено '+result.changed:'Группа уже соответствует выбору',result.changed>0 && action!=='deferred');
       await refreshSummary();
       try { await loadQueue(); batchMessage(saved); message(saved); }
@@ -512,11 +565,54 @@ window.EClassification = (() => {
     }
     marquee=null;
   }
+  function setFocus(active) {
+    $('workspace')?.classList.toggle('station-focus',active);
+    $('class-focus').setAttribute('aria-pressed',String(active));
+    $('class-focus').querySelector('.focus-label').textContent=active?'Вернуть навигацию':'Развернуть станцию';
+  }
+  function keyboard(event) {
+    if($('classification-section').hidden||event.repeat||event.isComposing||event.altKey||event.metaKey) return;
+    if(event.target?.closest?.('input,textarea,select,[contenteditable],a,summary')) return;
+    if(event.code==='Escape'&&$('class-focus').getAttribute('aria-pressed')==='true'){
+      event.preventDefault();setFocus(false);return;
+    }
+    if(state.busy) return;
+    if(event.ctrlKey) {
+      if(event.code==='Enter'||event.code==='NumpadEnter') {
+        event.preventDefault();
+        if(state.batch) batchSave('add');
+        else if(state.selected.size) save('classified');
+      }
+      return;
+    }
+    if(event.shiftKey) return;
+    const code=event.code?.replace(/^Numpad([0-9])$/,'Digit$1'), index=keys.indexOf(code);
+    if(index>=0) {
+      const button=$(state.batch?'batch-baskets':'baskets').querySelectorAll('button')[index];
+      if(button&&!button.disabled){event.preventDefault();button.click();}
+      return;
+    }
+    if(code==='KeyG') {event.preventDefault();batchMode();return;}
+    if(code==='KeyN'||code==='KeyD') {
+      const action=code==='KeyN'?'none':'deferred';
+      const button=$(state.batch?(action==='none'?'batch-none':'batch-defer'):(action==='none'?'none':'defer'));
+      if(!button.disabled) {event.preventDefault();button.click();}
+      return;
+    }
+    if(!state.batch&&(code==='ArrowLeft'||code==='ArrowRight')) {
+      const index=state.rows.findIndex(row=>row.item_id===state.current?.item_id);
+      const item=index<0?null:state.rows[index+(code==='ArrowLeft'?-1:1)];
+      if(item){event.preventDefault();if(mayLeave())run(()=>open(item.item_id));}
+    }
+  }
   function start(profile) {
     if (state.started) return;
     state.started=true;
     $('admin-reset').hidden=!profile.can_reset;
     $('class-batch-mode').addEventListener('click',batchMode);
+    $('class-focus').addEventListener('click',()=>setFocus($('class-focus').getAttribute('aria-pressed')!=='true'));
+    document.addEventListener('keydown',keyboard);
+    renderSession();
     $('batch-size').addEventListener('change',()=>{
       if(state.busy||!state.batch) return;
       const previous=state.limit, value=Number($('batch-size').value);
