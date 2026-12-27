@@ -272,6 +272,60 @@ async def set_classification(session: AsyncSession, actor_id: int, item_id: str,
         return await _get(session, item_id)
 
 
+BATCH_LIMIT = 100
+
+
+def _batch_form(items, action, business_codes):
+    if not isinstance(action, str) or action not in {"add", "none", "deferred"}:
+        raise ValueError("Неизвестное групповое действие")
+    if not isinstance(items, list) or not 1 <= len(items) <= BATCH_LIMIT:
+        raise ValueError(f"Выберите от 1 до {BATCH_LIMIT} товаров")
+    status = "classified" if action == "add" else action
+    codes, _ = classification_change(status, business_codes, 0, None)
+    versions = {}
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"item_id", "version"}:
+            raise ValueError("Некорректная карточка в группе")
+        item_id = _uuid(item["item_id"])
+        version = item["version"]
+        if item_id in versions or type(version) is not int or not 0 <= version < 2**31 - 1:
+            raise ValueError("Повтор товара или некорректная версия в группе")
+        versions[item_id] = version
+    return versions, status, codes
+
+
+async def batch_classify(session: AsyncSession, actor_id: int, *, items, action, business_codes) -> dict:
+    """Общая транзакция, исходные версии, неизменные заметки; корзины только добавляются."""
+    require_classification_admin(actor_id)
+    versions, status, codes = _batch_form(items, action, business_codes)
+    ids = sorted(versions)
+    async with session.begin_nested():
+        # Единый порядок блокировок, как у глобального сброса и импорта.
+        locked = (await session.scalars(select(Product.item_id).where(Product.item_id.in_(ids))
+                                        .order_by(Product.item_id).with_for_update(of=Product))).all()
+        if set(locked) != set(ids):
+            raise ClassificationConflict("Товары изменились или удалены. Выберите группу заново")
+        views = {view.item_id: view for view in _views((await session.execute(
+            _query().where(Product.item_id.in_(ids)).order_by(Product.item_id, Assignment.business_code)
+        )).all())}
+        planned = []
+        for item_id in ids:
+            before = views.get(item_id)
+            if (before is None or before.version != versions[item_id] or not before.in_catalog
+                    or not before.is_working or before.archived):
+                raise ClassificationConflict("Группа устарела. Ни один товар не изменён; выберите группу заново")
+            if action != "add" and (before.status == "classified" or before.business_codes):
+                raise ValueError("Групповое действие не удаляет существующие корзины. Измените размеченный товар отдельно")
+            combined = tuple(sorted(set(before.business_codes) | set(codes))) if action == "add" else ()
+            planned.append((before, combined))
+        changed = 0
+        for before, combined in planned:
+            after = await set_classification(session, actor_id, before.item_id, status=status,
+                                             expected_version=before.version, business_codes=combined, note=before.note)
+            changed += int(after.version != before.version)
+    return {"selected": len(ids), "changed": changed, "unchanged": len(ids) - changed}
+
+
 async def classification_history(session: AsyncSession, actor_id: int, item_id: str, *, limit: int = 100):
     require_classification_admin(actor_id)
     if type(limit) is not int or not 1 <= limit <= 500:

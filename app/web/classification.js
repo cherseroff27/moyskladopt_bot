@@ -6,8 +6,10 @@ window.EClassification = (() => {
     status: 'new', query: '', offset: 0, limit: 12, hasNext: false,
     rows: [], current: null, selected: new Set(), businesses: [],
     started: false, busy: false, writing: false,
+    batch: false, batchItems: new Map(), batchCodes: new Set(), anchor: null,
   };
-  let searchTimer;
+  let searchTimer, marquee = null, suppressClick = false;
+  const BATCH_LIMIT = 100;
   const labels = {new:'Новый', classified:'Размечен', none:'Без категории', deferred:'Отложен'};
   const icons = {restaurant:'🍽️', cafe:'☕', coffee_shop:'🥤', fastfood:'🍔',
     confectionery_production:'🏭', confectioners:'🧁', bakery:'🥖', grocery:'🛒',
@@ -49,9 +51,12 @@ window.EClassification = (() => {
   }
   function mayLeave() {
     if (state.writing) { message('Дождитесь сохранения.', true); return false; }
+    if (state.batch && state.batchItems.size) return window.confirm('Группа не сохранена. Снять выделение и выйти?');
     return !dirty() || window.confirm('Корзины и заметка не сохранены. Перейти без сохранения?');
   }
-  function discard() { state.current = null; state.selected.clear(); }
+  function clearSingle() { state.current = null; state.selected.clear(); }
+  function clearBatch() { state.batchItems.clear(); state.batchCodes.clear(); state.anchor = null; }
+  function discard() { clearSingle(); clearBatch(); }
   function controls() {
     const root = $('classification-section'), busy = state.busy, hasItem = Boolean(state.current);
     root.setAttribute('aria-busy', String(busy));
@@ -59,7 +64,17 @@ window.EClassification = (() => {
     for (const control of root.querySelectorAll('.actions button,.basket,#note')) control.disabled = busy || !hasItem;
     $('prev').disabled = busy || state.offset === 0;
     $('next').disabled = busy || !state.hasNext;
-    $('product').draggable = !busy && hasItem;
+    $('product').draggable = !busy && hasItem && !state.batch;
+    $('class-batch-mode').disabled = busy;
+    $('reset-all').disabled = busy || state.batch;
+    const count = state.batchItems.size;
+    for (const control of root.querySelectorAll('#batch-baskets button,#batch-selected-list button')) control.disabled = busy;
+    $('batch-size').disabled=busy;
+    $('batch-page-all').disabled = busy || !state.rows.length || state.rows.every(row=>state.batchItems.has(row.item_id));
+    $('batch-clear').disabled = busy || (!count && !state.batchCodes.size);
+    $('batch-add').disabled = busy || !count || !state.batchCodes.size;
+    const hasAssignments = [...state.batchItems.values()].some(row=>row.status==='classified'||row.business_codes.length);
+    $('batch-none').disabled = $('batch-defer').disabled = busy || !count || hasAssignments;
   }
   async function run(task, writing = false) {
     if (state.busy) return;
@@ -109,22 +124,29 @@ window.EClassification = (() => {
     const area = $('queue'); area.replaceChildren();
     if (!state.rows.length) area.append(node('p','В этой очереди больше нет товаров.','muted'));
     for (const item of state.rows) {
-      const card = node('button','','card' + (state.current?.item_id === item.item_id ? ' active' : ''));
-      card.type = 'button'; card.draggable = true;
-      card.setAttribute('aria-pressed',String(state.current?.item_id === item.item_id));
+      const chosen = state.batch ? state.batchItems.has(item.item_id) : state.current?.item_id === item.item_id;
+      const card = node('button','','card' + (chosen ? ' active' : ''));
+      card.type = 'button'; card.draggable = !state.batch; card.dataset.itemId = item.item_id;
+      card.setAttribute('aria-pressed',String(chosen));
       card.addEventListener('dragstart', event => {
-        if (state.busy) event.preventDefault();
+        if (state.busy || state.batch) event.preventDefault();
         else event.dataTransfer.setData('text/plain',item.item_id);
       });
       card.append(picture(item.item_id),node('strong',item.name));
       card.title = (item.group_path || 'Без группы') + ' · ' + labels[item.status];
-      card.addEventListener('click', () => {
+      card.addEventListener('click', event => {
+        if (state.batch) {
+          if (!state.busy && !suppressClick) batchClick(item,event.shiftKey);
+          return;
+        }
         if (state.busy || state.current?.item_id === item.item_id || !mayLeave()) return;
         run(() => open(item.item_id));
       });
       area.append(card);
     }
     $('page').textContent = 'Страница ' + (Math.floor(state.offset/state.limit)+1);
+    area.classList.toggle('batch-selection',state.batch);
+    if (state.batch) updateBatch();
     controls();
   }
   function renderItem(item, history) {
@@ -151,7 +173,7 @@ window.EClassification = (() => {
     renderBaskets(); renderQueue();
   }
   function clearItem(text) {
-    discard(); $('note').value = ''; $('history').replaceChildren();
+    clearSingle(); $('note').value = ''; $('history').replaceChildren();
     $('product').replaceChildren(node('p',text,'muted')); $('product').ondragstart = null;
     renderBaskets(); renderQueue();
   }
@@ -179,11 +201,13 @@ window.EClassification = (() => {
     }
     const visible = rows.slice(0,state.limit);
     const candidate = visible.find(item => item.item_id === preferred) || visible[0];
-    const details = candidate ? await readItem(candidate.item_id) : null;
+    const details = candidate && !state.batch ? await readItem(candidate.item_id) : null;
     // Состояние очереди и карточки меняется совместно только после успешного чтения.
     state.status=status; state.query=query; state.offset=offset; state.rows=visible;
     state.hasNext=rows.length>state.limit; appliedFilters();
-    if (details) renderItem(...details);
+    state.anchor=null;
+    if (state.batch) renderQueue();
+    else if (details) renderItem(...details);
     else clearItem('Очередь закончилась. Выберите другой статус.');
   }
   async function refreshSummary() {
@@ -205,19 +229,19 @@ window.EClassification = (() => {
   function filter(status, query) {
     clearTimeout(searchTimer);
     if (state.busy) return;
-    if (!mayLeave()) { appliedFilters(); return; }
+    if (!state.batch && !mayLeave()) { appliedFilters(); return; }
     run(async () => {
       try { await loadQueue(status,query.trim(),0); message(''); }
       catch(error) { appliedFilters(); throw error; }
     });
   }
   function page(delta) {
-    if (state.busy || !mayLeave()) return;
+    if (state.busy || (!state.batch && !mayLeave())) return;
     run(async () => { await loadQueue(state.status,state.query,Math.max(0,state.offset+delta*state.limit)); message(''); });
   }
   function save(status) {
     const item = state.current;
-    if (!item || state.busy) return;
+    if (!item || state.busy || state.batch) return;
     if (status === 'classified' && !state.selected.size) {
       message('Выберите хотя бы одну корзину или нажмите «Нет подходящей корзины».',true); return;
     }
@@ -247,7 +271,7 @@ window.EClassification = (() => {
     },true);
   }
   function resetAll() {
-    if (state.busy || !mayLeave()) return;
+    if (state.busy || state.batch || !mayLeave()) return;
     run(async () => {
       const preview = await api('/api/reset-preview');
       if (!preview.changed) { message('Все товары уже в исходном состоянии.'); return; }
@@ -263,17 +287,188 @@ window.EClassification = (() => {
     },true);
   }
   function refresh() {
-    if (state.busy || !mayLeave()) return;
+    if (state.busy || (!state.batch && !mayLeave())) return;
     run(async () => {
       // Повторная загрузка справочника позволяет восстановиться после сетевой ошибки.
-      state.businesses = await api('/api/businesses'); renderBaskets();
+      state.businesses = await api('/api/businesses'); renderBaskets(); renderBatchBaskets();
       await refreshSummary(); await loadQueue(state.status,state.query,state.offset,state.current?.item_id); message('');
     });
+  }
+  function batchMessage(text, error=false) {
+    $('batch-message').textContent=text;
+    $('batch-message').className=error?'error':'ok';
+  }
+  function updateBatch() {
+    const count=state.batchItems.size;
+    $('batch-count').textContent='Выбрано: '+count+' из '+BATCH_LIMIT;
+    for(const card of $('queue').querySelectorAll('.card')) {
+      const chosen=state.batchItems.has(card.dataset.itemId);
+      card.classList.toggle('active',chosen);
+      card.setAttribute('aria-pressed',String(chosen));
+    }
+    const list=$('batch-selected-list'); list.replaceChildren();
+    for(const row of state.batchItems.values()) {
+      const li=node('li'); li.append(node('span',row.name+' · '+labels[row.status]));
+      const remove=node('button','Убрать'); remove.type='button';
+      remove.addEventListener('click',()=>{if(!state.busy){state.batchItems.delete(row.item_id);updateBatch();}});
+      li.append(remove); list.append(li);
+    }
+    if(!count) list.append(node('li','Товары не выбраны.'));
+    for(const button of $('batch-baskets').querySelectorAll('button')) {
+      const chosen=state.batchCodes.has(button.dataset.code);
+      button.classList.toggle('selected',chosen);
+      button.setAttribute('aria-pressed',String(chosen));
+    }
+    controls();
+  }
+  function renderBatchBaskets() {
+    const area=$('batch-baskets'); area.replaceChildren();
+    for(const business of state.businesses.filter(row=>row.assignable)) {
+      const button=node('button','','basket'); button.type='button'; button.dataset.code=business.code;
+      button.append(node('span',icons[business.code]||'📦'),node('strong',business.name));
+      button.addEventListener('click',()=>{
+        if(state.busy||!state.batch) return;
+        if(state.batchCodes.has(business.code)) state.batchCodes.delete(business.code);
+        else state.batchCodes.add(business.code);
+        updateBatch();
+      });
+      area.append(button);
+    }
+    updateBatch();
+  }
+  function addBatchRows(rows) {
+    const extra=rows.filter(row=>!state.batchItems.has(row.item_id));
+    if(state.batchItems.size+extra.length>BATCH_LIMIT) {
+      batchMessage('Можно выбрать не более '+BATCH_LIMIT+' товаров. Снимите часть выделения.',true); return false;
+    }
+    // Фиксируем версию в момент выбора; повторное открытие страницы её не обновляет.
+    for(const row of extra) state.batchItems.set(row.item_id,{...row,business_codes:[...row.business_codes]});
+    batchMessage(''); updateBatch(); return true;
+  }
+  function batchClick(item, shift) {
+    if(shift && state.anchor!==null) {
+      const a=state.rows.findIndex(row=>row.item_id===state.anchor);
+      const b=state.rows.findIndex(row=>row.item_id===item.item_id);
+      if(a>=0&&b>=0) {addBatchRows(state.rows.slice(Math.min(a,b),Math.max(a,b)+1));return;}
+    }
+    if(state.batchItems.has(item.item_id)) {state.batchItems.delete(item.item_id);updateBatch();}
+    else if(!addBatchRows([item])) return;
+    state.anchor=item.item_id;
+  }
+  function batchMode() {
+    if(state.busy||!mayLeave()) return;
+    clearTimeout(searchTimer);
+    state.batch=!state.batch;
+    clearBatch(); clearSingle(); $('note').value='';
+    $('class-batch-mode').setAttribute('aria-pressed',String(state.batch));
+    $('class-batch-mode').textContent=state.batch?'Одиночная разметка':'Групповая разметка';
+    $('class-single-workspace').hidden=state.batch;
+    for(const id of ['batch-hint','batch-toolbar','batch-panel']) $(id).hidden=!state.batch;
+    message(''); batchMessage('');
+    if(state.batch) {renderBatchBaskets();renderQueue();}
+    else {
+      state.offset=Math.floor(state.offset/12)*12; state.limit=12; $('batch-size').value='12';
+      clearItem('Загружаем товар…');
+      run(()=>loadQueue());
+    }
+  }
+  function batchSave(action) {
+    if(!state.batch||state.busy||!state.batchItems.size) return;
+    const rows=[...state.batchItems.values()];
+    if(action==='add'&&!state.batchCodes.size) return;
+    if(action!=='add'&&rows.some(row=>row.status==='classified'||row.business_codes.length)) return;
+    const actionText=action==='add'?'Добавить выбранные корзины':action==='none'?'Отметить без категории':'Отложить';
+    const names=action==='add'?' ('+[...state.batchCodes].map(code=>state.businesses.find(b=>b.code===code)?.name||code).join(', ')+')':'';
+    if(!window.confirm(actionText+names+' для '+rows.length+' товаров, включая выделенные на других страницах? Заметки и ранее назначенные корзины сохранятся.')) return;
+    run(async()=>{
+      let result;
+      try {
+        result=await api('/api/classification/batch',{
+          items:rows.map(row=>({item_id:row.item_id,version:row.version})),
+          action,business_codes:action==='add'?[...state.batchCodes]:[],
+        });
+      } catch(error) {
+        if(error.conflict) {
+          clearBatch(); updateBatch();
+          try { await loadQueue(); } catch {}
+          await refreshSummary();
+          batchMessage('Один из товаров изменился. Группа не сохранена. Выберите товары заново.',true);
+        } else batchMessage(error.message,true);
+        return;
+      }
+      clearBatch(); updateBatch();
+      const saved='Изменено: '+result.changed+'; уже соответствовали: '+result.unchanged+'.';
+      await refreshSummary();
+      try { await loadQueue(); batchMessage(saved); message(saved); }
+      catch { batchMessage(saved+' Не удалось обновить очередь. Нажмите «Обновить».',true); }
+    },true);
+  }
+  function selectionPointerStart(event) {
+    if(!state.batch||state.busy||event.pointerType!=='mouse'||event.button!==0) return;
+    marquee={id:event.pointerId,x:event.clientX,y:event.clientY,box:null};
+  }
+  function rectangle(event) {
+    const r=$('queue').getBoundingClientRect();
+    const bound=(value,min,max)=>Math.max(min,Math.min(max,value));
+    const x=bound(event.clientX,r.left,r.right),y=bound(event.clientY,r.top,r.bottom);
+    return {left:Math.min(marquee.x,x),top:Math.min(marquee.y,y),
+      right:Math.max(marquee.x,x),bottom:Math.max(marquee.y,y),origin:r};
+  }
+  function selectionPointerMove(event) {
+    if(!marquee||event.pointerId!==marquee.id) return;
+    if(!marquee.box && Math.hypot(event.clientX-marquee.x,event.clientY-marquee.y)<6) return;
+    if(!marquee.box) {
+      marquee.box=node('div',undefined,'selection-rectangle');
+      marquee.box.setAttribute('aria-hidden','true');
+      $('queue').append(marquee.box);
+      $('queue').setPointerCapture(event.pointerId);
+    }
+    event.preventDefault();
+    const r=rectangle(event),box=marquee.box;
+    Object.assign(box.style,{left:(r.left-r.origin.left)+'px',top:(r.top-r.origin.top)+'px',
+      width:(r.right-r.left)+'px',height:(r.bottom-r.top)+'px'});
+  }
+  function selectionPointerEnd(event,cancelled=false) {
+    if(!marquee||event.pointerId!==marquee.id) return;
+    if(marquee.box) {
+      if(!cancelled&&!state.busy&&state.batch) {
+        const r=rectangle(event);
+        const ids=[...$('queue').querySelectorAll('.card')].filter(card=>{
+          const c=card.getBoundingClientRect();
+          return c.left<r.right&&c.right>r.left&&c.top<r.bottom&&c.bottom>r.top;
+        }).map(card=>card.dataset.itemId);
+        addBatchRows(state.rows.filter(row=>ids.includes(row.item_id)));
+        state.anchor=null;
+      }
+      marquee.box.remove();
+      suppressClick=true;setTimeout(()=>{suppressClick=false;},0);
+    }
+    marquee=null;
   }
   function start(profile) {
     if (state.started) return;
     state.started=true;
     $('admin-reset').hidden=!profile.can_reset;
+    $('class-batch-mode').addEventListener('click',batchMode);
+    $('batch-size').addEventListener('change',()=>{
+      if(state.busy||!state.batch) return;
+      const previous=state.limit, value=Number($('batch-size').value);
+      if(![12,24,48].includes(value)) return;
+      run(async()=>{
+        state.limit=value;
+        try {await loadQueue(state.status,state.query,0);}
+        catch(error){state.limit=previous;$('batch-size').value=String(previous);throw error;}
+      });
+    });
+    $('batch-page-all').addEventListener('click',()=>{if(!state.busy)addBatchRows(state.rows);});
+    $('batch-clear').addEventListener('click',()=>{if(!state.busy){clearBatch();batchMessage('');updateBatch();}});
+    $('batch-add').addEventListener('click',()=>batchSave('add'));
+    $('batch-none').addEventListener('click',()=>batchSave('none'));
+    $('batch-defer').addEventListener('click',()=>batchSave('deferred'));
+    $('queue').addEventListener('pointerdown',selectionPointerStart);
+    document.addEventListener('pointermove',selectionPointerMove);
+    document.addEventListener('pointerup',event=>selectionPointerEnd(event));
+    document.addEventListener('pointercancel',event=>selectionPointerEnd(event,true));
     $('class-filters').addEventListener('submit',event => {event.preventDefault();filter($('filter').value,$('search').value);});
     $('filter').addEventListener('change',()=>filter($('filter').value,$('search').value));
     $('search').addEventListener('input',()=>{
@@ -291,7 +486,7 @@ window.EClassification = (() => {
     $('class-refresh').addEventListener('click',refresh);
     $('reset-all').addEventListener('click',resetAll);
     window.addEventListener('beforeunload',event=>{
-      if(dirty()||state.writing){event.preventDefault();event.returnValue='';}
+      if(dirty()||state.writing||(state.batch&&state.batchItems.size)){event.preventDefault();event.returnValue='';}
     });
     appliedFilters(); refresh();
   }

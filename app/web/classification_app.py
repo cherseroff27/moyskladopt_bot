@@ -252,6 +252,16 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
                 business_codes=payload['business_codes'], note=payload['note'])
         return web.json_response(asdict(result), dumps=lambda value: json.dumps(value, default=str, ensure_ascii=False))
 
+    async def batch_save(request):
+        identity = actor(request)
+        same_origin(request)
+        payload = await request.json()
+        if not isinstance(payload, dict) or set(payload) != {'items', 'action', 'business_codes'}:
+            raise ValueError('Некорректная форма групповой разметки')
+        async with async_session_factory() as session, session.begin():
+            result = await service.batch_classify(session, identity, **payload)
+        return web.json_response(result)
+
     async def reset_preview(request):
         identity = actor(request)
         async with async_session_factory() as session:
@@ -314,6 +324,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     app.router.add_get('/api/items/{item_id}/history', history)
     app.router.add_get('/api/items/{item_id}/photo', photo)
     app.router.add_post('/api/items/{item_id}', save)
+    app.router.add_post('/api/classification/batch', batch_save)
     app.router.add_get('/api/reset-preview', reset_preview)
     app.router.add_post('/api/reset-all', reset_all)
     return app

@@ -24,7 +24,11 @@
     <button class="primary-button" type="submit">Найти</button>
   </form>
   <p id="message" role="status" aria-live="polite"></p>
-  <div class="classification-workspace">
+  <div class="classification-mode">
+    <button id="class-batch-mode" type="button" aria-pressed="false">Групповая разметка</button>
+    <p id="batch-hint" class="muted" hidden>Выделяйте товары щелчками, Shift или рамкой мыши. Можно выбирать на нескольких страницах (до 100 товаров).</p>
+  </div>
+  <div id="class-single-workspace" class="classification-workspace">
     <section class="active-area" aria-label="Текущий товар">
       <div id="product" class="product"><p class="muted">Загружаем товары…</p></div>
       <div class="actions">
@@ -43,8 +47,26 @@
   </div>
   <section class="up-next">
     <h2>Очередь товаров</h2>
+    <div id="batch-toolbar" class="batch-toolbar" hidden>
+      <strong id="batch-count" role="status" aria-live="polite">Выбрано: 0</strong>
+      <label class="batch-size-label">На странице<select id="batch-size"><option value="12">12</option><option value="24">24</option><option value="48">48</option></select></label>
+      <button id="batch-page-all" type="button">Выбрать страницу</button>
+      <button id="batch-clear" type="button">Снять выделение</button>
+      <details id="batch-list"><summary>Все выбранные товары</summary><ul id="batch-selected-list"></ul></details>
+    </div>
     <div id="queue" class="cards"></div>
     <nav class="pager" aria-label="Страницы каталога"><button id="prev" type="button" disabled>← Назад</button><span id="page"></span><button id="next" type="button" disabled>Далее →</button></nav>
+  </section>
+  <section id="batch-panel" class="batch-panel" hidden aria-labelledby="batch-title">
+    <h2 id="batch-title">Действие для выбранных товаров</h2>
+    <p class="hint">Добавление корзин сохраняет прежние назначения и заметки. «Без категории» и «Отложить» доступны только для товаров без назначенных корзин.</p>
+    <div id="batch-baskets" class="baskets"></div>
+    <div class="batch-actions">
+      <button id="batch-add" class="primary-button" type="button" disabled>Добавить в корзины</button>
+      <button id="batch-none" type="button" disabled>Без категории</button>
+      <button id="batch-defer" type="button" disabled>Отложить</button>
+    </div>
+    <p id="batch-message" role="status" aria-live="polite"></p>
   </section>
   <section id="admin-reset" class="admin-reset" hidden>
     <h2>Администрирование классификации</h2>

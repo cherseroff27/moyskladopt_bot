@@ -178,6 +178,49 @@ class ClassificationDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(saved.recommendations[0].product.item_id, self.ids[0])
             self.assertNotEqual(first.recommendations[0].product.item_id, second.recommendations[0].product.item_id)
 
+    async def test_batch_additive_preserves_history_and_noop_version(self):
+        a,b=self.ids[0],self.ids[3]
+        async with self.factory() as session, session.begin():
+            await s.set_classification(session,self.actor,a,status='classified',expected_version=0,
+                                       business_codes=['cafe'],note='исходная заметка')
+            result=await s.batch_classify(session,self.actor,items=[{'item_id':b,'version':0},{'item_id':a,'version':1}],
+                                          action='add',business_codes=['bakery'])
+            self.assertEqual(result,{'selected':2,'changed':2,'unchanged':0})
+            first=await s.get_classification(session,self.actor,a)
+            second=await s.get_classification(session,self.actor,b)
+            self.assertEqual(first.business_codes,('bakery','cafe'))
+            self.assertEqual(first.note,'исходная заметка')
+            self.assertEqual(second.business_codes,('bakery',))
+            self.assertEqual(len(await s.classification_history(session,self.actor,a)),2)
+            result=await s.batch_classify(session,self.actor,items=[{'item_id':a,'version':2},{'item_id':b,'version':1}],
+                                          action='add',business_codes=['bakery'])
+            self.assertEqual(result,{'selected':2,'changed':0,'unchanged':2})
+            with self.assertRaises(ValueError):
+                await s.batch_classify(session,self.actor,items=[{'item_id':a,'version':2},{'item_id':b,'version':1}],
+                                       action='none',business_codes=[])
+            self.assertEqual((await s.get_classification(session,self.actor,a)).version,2)
+
+    async def test_batch_rejects_stale_and_rolls_back_first_write_on_failure(self):
+        a,b=sorted([self.ids[0],self.ids[3]])
+        items=[{'item_id':a,'version':0},{'item_id':b,'version':0}]
+        async with self.factory() as session, session.begin():
+            with self.assertRaises(s.ClassificationConflict):
+                await s.batch_classify(session,self.actor,items=[items[0],dict(items[1],version=1)],
+                                       action='add',business_codes=['cafe'])
+            original=s.set_classification
+            async def fail_second(*args,**kwargs):
+                if args[2]==b:
+                    raise RuntimeError('test rollback')
+                return await original(*args,**kwargs)
+            with patch.object(s,'set_classification',side_effect=fail_second):
+                with self.assertRaises(RuntimeError):
+                    await s.batch_classify(session,self.actor,items=items,action='add',business_codes=['cafe'])
+            for item_id in (a,b):
+                self.assertEqual((await s.get_classification(session,self.actor,item_id)).version,0)
+                self.assertFalse(await s.classification_history(session,self.actor,item_id))
+            result=await s.batch_classify(session,self.actor,items=items,action='deferred',business_codes=[])
+            self.assertEqual(result['changed'],2)
+
     async def test_queue_metadata_defaults_and_catalog_independence_from_stock(self):
         async with self.factory() as session:
             rows = await s.list_classifications(session, self.actor)
