@@ -101,3 +101,19 @@ button:disabled { opacity: .55; cursor: default; }
 #detail-form { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 10px; }
 @media (max-width: 900px) { .filter-panel { grid-template-columns: 1fr 1fr; } .request-row { grid-template-columns: 1fr 1fr; gap: 10px; } .request-row button { justify-self: end; } }
 @media (max-width: 440px) { .filter-panel { padding: 12px; } .request-row { grid-template-columns: 1fr; } .request-row button { justify-self: stretch; } .detail-fields { grid-template-columns: 1fr; gap: 2px; } .detail-fields dd { margin-bottom: 9px; } #supply-detail { padding: 16px; } }
+
+.admin-dialog { border: 1px solid var(--border); color: inherit; border-radius: 14px; padding: 24px; width: min(720px, calc(100% - 24px)); max-height: 88vh; overflow-y: auto; }
+.admin-dialog::backdrop { background: rgba(15, 41, 47, .55); }
+#reg-actions { display: grid; gap: 12px; border-top: 1px solid var(--border); padding-top: 14px; }
+#reg-actions label { display: grid; gap: 6px; font-size: .9rem; font-weight: 650; }
+#reg-approve, #reg-decision-form { display: grid; gap: 10px; }
+.counterparty-search { display: flex; align-items: flex-end; gap: 8px; }
+.counterparty-search label { flex: 1; min-width: 0; }
+.counterparty-results { display: grid; gap: 7px; }
+.counterparty-results button { text-align: left; overflow-wrap: anywhere; }
+#reg-actions .confirm-label { display: flex; gap: 9px; align-items: flex-start; font-weight: 500; }
+.confirm-label input[type="checkbox"] { width: 18px; height: 18px; min-height: 18px; flex: none; margin: 3px 0 0; }
+#reg-message, #reg-detail-message, #reg-cp-message { color: var(--muted); overflow-wrap: anywhere; }
+#reg-message.error, #reg-detail-message.error, #reg-cp-message.error { color: #a12722; }
+#reg-detail-body .detail-history { max-height: 260px; overflow: auto; }
+@media (max-width: 440px) { .admin-dialog { padding: 16px; } .counterparty-search { flex-wrap: wrap; } .counterparty-search label { flex-basis: 100%; } }

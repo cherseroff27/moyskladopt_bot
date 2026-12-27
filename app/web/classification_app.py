@@ -14,6 +14,7 @@ from app.db.database import async_session_factory
 from app.services import product_classification_service as service
 from app.web.classification_auth import Sessions, verify_init_data, verify_login_widget
 from app.web.supply_requests_api import install_supply_routes
+from app.web.registrations_api import install_registration_routes
 
 ASSETS = Path(__file__).parent
 
@@ -87,7 +88,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         html = (ASSETS / name).read_text(encoding='utf-8')
         assets = [f'{Path(name).stem}.{suffix}' for suffix in ('css', 'js')]
         if name == 'admin.html':
-            assets.append('admin_supply.js')
+            assets.extend(('admin_supply.js', 'admin_registration.js'))
         for asset in assets:
             version = hashlib.sha256((ASSETS / asset).read_bytes()).hexdigest()[:16]
             html = html.replace(f'"/{asset}"', f'"/{asset}?v={version}"')
@@ -104,6 +105,16 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         except PermissionError:
             return web.HTTPFound('/')
         return html_asset('admin.html')
+
+    async def registration_page(request):
+        try:
+            require_admin(request)
+        except PermissionError:
+            return web.HTTPFound('/')
+        return html_asset('admin.html')
+
+    async def registration_js(request):
+        return web.FileResponse(ASSETS / 'admin_registration.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
 
     async def admin_supply_js(request):
         return web.FileResponse(ASSETS / 'admin_supply.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
@@ -255,7 +266,23 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     # Одноразовый локальный вход не получает токена и не отправляет сообщения.
     install_supply_routes(app, require_admin=require_admin, same_origin=same_origin,
                           notify=send_supply_notification if public_origin and token else None)
+    async def send_registration_notification(client_id, status):
+        from aiogram import Bot
+        from app.services.registration_notification_service import notify_registration_result
+        async with Bot(token=token) as bot:
+            return await asyncio.wait_for(notify_registration_result(bot, client_id, status), timeout=12)
+
+    install_registration_routes(app, require_admin=require_admin, same_origin=same_origin,
+                                notify=send_registration_notification if public_origin and token else None)
+
+    async def close_moysklad(_app):
+        from app.integrations.moysklad.client import close_moysklad_http_client
+        await close_moysklad_http_client()
+
+    app.on_cleanup.append(close_moysklad)
     app.router.add_get('/', page)
+    app.router.add_get('/registrations', registration_page)
+    app.router.add_get('/admin_registration.js', registration_js)
     app.router.add_get('/supply-requests', supply_page)
     app.router.add_get('/admin_supply.js', admin_supply_js)
     app.router.add_get('/classification', classification_page)

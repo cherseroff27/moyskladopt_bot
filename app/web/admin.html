@@ -6,6 +6,7 @@
   <title>Кабинет ЕЦЗ</title>
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin_supply.js" defer></script>
+  <script src="/admin_registration.js" defer></script>
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -28,6 +29,7 @@
         <a class="nav-link current" href="/" aria-current="page">Обзор</a>
         <a class="nav-link" href="/classification">Классификация товаров</a>
         <a id="supply-nav" class="nav-link" href="/supply-requests" hidden>Заявки на поставку</a>
+        <a id="registration-nav" class="nav-link" href="/registrations" hidden>Регистрация клиентов</a>
       </nav>
       <section id="overview" class="content" aria-labelledby="overview-title">
         <div class="heading">
@@ -50,10 +52,17 @@
           </div>
           <span class="arrow" aria-hidden="true">→</span>
         </a>
+        <a id="registration-module" class="module" href="/registrations" hidden>
+          <div class="module-icon" aria-hidden="true">♙</div>
+          <div class="module-info">
+            <h2>Регистрация клиентов</h2>
+            <p>Проверка анкет, привязка контрагентов, решения и история.</p>
+          </div>
+          <span class="arrow" aria-hidden="true">→</span>
+        </a>
         <section id="planned" class="planned" hidden>
           <h2>Следующие разделы</h2>
           <ul>
-            <li>Регистрация клиентов</li>
             <li>Состояние системы</li>
           </ul>
           <p>Эти разделы ещё не подключены.</p>
@@ -91,7 +100,49 @@
           <button type="button" id="supply-prev">← Назад</button><span id="supply-page"></span><button type="button" id="supply-next">Далее →</button>
         </nav>
       </section>
+      <section id="registration-section" class="content" aria-labelledby="registration-title" hidden>
+        <div class="heading">
+          <h1 id="registration-title">Регистрация клиентов</h1>
+          <p>Проверяйте полномочия представителей и связывайте их с контрагентами МойСклад.</p>
+        </div>
+        <form id="reg-filters" class="filter-panel">
+          <label class="filter-search">Поиск<input type="search" name="q" maxlength="200" placeholder="Имя, организация, телефон, ID"></label>
+          <label>Статус<select name="status"><option value="awaiting_verification">Ожидают проверки</option><option value="all">Все клиенты</option><option value="active">Подтверждённые</option><option value="rejected">Отклонённые</option><option value="pending">Незавершённые анкеты</option></select></label>
+          <div class="filter-actions"><button type="submit" class="primary-button">Найти</button><button type="reset">Сбросить</button></div>
+        </form>
+        <div class="list-heading"><strong id="reg-count"></strong><button id="reg-refresh" type="button">Обновить</button></div>
+        <div id="reg-items" class="request-list"></div>
+        <p id="reg-message" role="status" aria-live="polite"></p>
+        <nav class="supply-pager" aria-label="Страницы клиентов">
+          <button type="button" id="reg-prev">← Назад</button><span id="reg-page"></span><button type="button" id="reg-next">Далее →</button>
+        </nav>
+      </section>
     </div>
+    <dialog id="reg-detail" class="admin-dialog" aria-labelledby="reg-detail-title">
+      <div class="detail-heading"><h2 id="reg-detail-title">Регистрация</h2><button id="reg-detail-close" type="button">Закрыть</button></div>
+      <div id="reg-detail-body"></div>
+      <section id="reg-actions" hidden>
+        <label>Действие<select id="reg-action"><option value="">Выберите действие</option></select></label>
+        <div id="reg-approve" hidden>
+          <form id="reg-cp-search" class="counterparty-search">
+            <label>Найти контрагента в МойСклад<input id="reg-cp-query" required minlength="2" maxlength="200" type="search" placeholder="Название организации или ИНН"></label>
+            <button type="submit" id="reg-cp-find">Найти</button>
+          </form>
+          <p id="reg-cp-message" role="status" aria-live="polite"></p>
+          <div id="reg-cp-results" class="counterparty-results"></div>
+          <div id="reg-cp-preview"></div>
+          <p class="muted">Если контрагент не существует, воспользуйтесь проверенным сценарием создания в Telegram или создайте его в МойСклад, затем повторите поиск. Кабинет не создаёт карточки контрагентов.</p>
+          <label>Способ проверки<select id="reg-method"><option value="">Выберите способ</option></select></label>
+          <label class="confirm-label"><input type="checkbox" id="reg-verified"> Я проверил полномочия клиента представлять выбранную организацию</label>
+        </div>
+        <form id="reg-decision-form" hidden>
+          <label>Основание решения<textarea id="reg-reason" minlength="10" maxlength="1000" required rows="4" placeholder="Опишите основание проверки или причину решения"></textarea></label>
+          <p class="muted">От 10 до 1000 символов. Решение будет сохранено в журнале.</p>
+          <button type="submit" id="reg-save" class="primary-button">Сохранить решение</button>
+        </form>
+      </section>
+      <p id="reg-detail-message" role="status" aria-live="polite"></p>
+    </dialog>
     <dialog id="supply-detail" aria-labelledby="detail-title">
       <div class="detail-heading"><h2 id="detail-title">Заявка</h2><button id="detail-close" type="button">Закрыть</button></div>
       <div id="detail-body"></div>

@@ -1,7 +1,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import is_admin
@@ -18,6 +18,19 @@ VERIFICATION_METHODS = {
     "in_person": "Личная проверка представителя",
     "manager_confirmation": "Подтверждение ответственным сотрудником",
 }
+
+
+class RegistrationReviewConflict(ValueError):
+    """Карточка регистрации устарела."""
+
+
+async def check_revision(session, client_id: int, expected_revision: str | None) -> None:
+    if expected_revision is None:
+        return  # Старые Telegram-обработчики продолжают работать как раньше.
+    current = await session.scalar(select(func.max(RegistrationDecision.id))
+                                   .where(RegistrationDecision.client_id == client_id))
+    if str(current or 0) != expected_revision:
+        raise RegistrationReviewConflict("Решение по регистрации уже изменилось. Обновите карточку.")
 
 
 def ensure_not_self_approval(
@@ -51,7 +64,7 @@ async def get_client_for_review(
         raise ValueError("Клиент не найден")
 
     if client.registration_status != "awaiting_verification":
-        raise ValueError(
+        raise RegistrationReviewConflict(
             "Заявка уже обработана или недоступна"
         )
 
@@ -65,6 +78,7 @@ async def approve_registration(
     counterparty_id: str,
     verification_method: str,
     comment: str,
+    expected_revision: str | None = None,
 ) -> int:
 
     if not is_admin(admin_telegram_id):
@@ -110,6 +124,8 @@ async def approve_registration(
         client_id=client_id,
     )
 
+    await check_revision(session, client_id, expected_revision)
+
     # Защита на уровне сервиса, независимо от Telegram-обработчика.
     ensure_not_self_approval(
         client_telegram_id=client.telegram_id,
@@ -141,6 +157,7 @@ async def reject_registration(
     client_id: int,
     admin_telegram_id: int,
     reason: str,
+    expected_revision: str | None = None,
 ) -> int:
 
     if not is_admin(admin_telegram_id):
@@ -160,6 +177,8 @@ async def reject_registration(
         session=session,
         client_id=client_id,
     )
+
+    await check_revision(session, client_id, expected_revision)
 
     decision = await create_registration_decision(
         session=session,
