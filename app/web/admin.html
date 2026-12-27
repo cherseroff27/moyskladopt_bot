@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Кабинет ЕЦЗ</title>
   <link rel="stylesheet" href="/admin.css">
+  <script src="/admin_supply.js" defer></script>
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -26,8 +27,9 @@
       <nav class="navigation" aria-label="Разделы кабинета">
         <a class="nav-link current" href="/" aria-current="page">Обзор</a>
         <a class="nav-link" href="/classification">Классификация товаров</a>
+        <a id="supply-nav" class="nav-link" href="/supply-requests" hidden>Заявки на поставку</a>
       </nav>
-      <section class="content" aria-labelledby="overview-title">
+      <section id="overview" class="content" aria-labelledby="overview-title">
         <div class="heading">
           <h1 id="overview-title">Рабочий кабинет</h1>
           <p>Выберите раздел для работы с ботом ЕЦЗ.</p>
@@ -40,10 +42,17 @@
           </div>
           <span class="arrow" aria-hidden="true">→</span>
         </a>
+        <a id="supply-module" class="module" href="/supply-requests" hidden>
+          <div class="module-icon" aria-hidden="true">▤</div>
+          <div class="module-info">
+            <h2>Заявки на поставку</h2>
+            <p>Потребности клиентов, статусы обработки и сводка открытого спроса.</p>
+          </div>
+          <span class="arrow" aria-hidden="true">→</span>
+        </a>
         <section id="planned" class="planned" hidden>
           <h2>Следующие разделы</h2>
           <ul>
-            <li>Заявки на поставку</li>
             <li>Регистрация клиентов</li>
             <li>Состояние системы</li>
           </ul>
@@ -51,7 +60,49 @@
         </section>
         <p id="workspace-message" role="status" aria-live="polite"></p>
       </section>
+      <section id="supply-section" class="content" aria-labelledby="supply-title" hidden>
+        <div class="heading">
+          <h1 id="supply-title">Заявки на поставку</h1>
+          <p>Потребности клиентов. Статус не создаёт заказ и не резервирует товар в МойСклад.</p>
+        </div>
+        <div class="supply-tabs" aria-label="Представление заявок">
+          <button type="button" id="supply-list-tab" aria-pressed="true">Все заявки</button>
+          <button type="button" id="supply-demand-tab" aria-pressed="false">Сводка спроса</button>
+        </div>
+        <section id="supply-list-view" aria-label="Список заявок">
+          <form id="supply-filters" class="filter-panel">
+            <label class="filter-search">Поиск<input type="search" name="q" maxlength="200" placeholder="Товар, клиент, организация, телефон, №"></label>
+            <label>Статус<select name="status"><option value="open">Открытые</option><option value="all">Все</option><option value="new">Новые</option><option value="reviewing">На рассмотрении</option><option value="planned">В плане закупки</option><option value="ordered">Заказано поставщику</option><option value="closed">Завершённые</option><option value="fulfilled">Поставка подтверждена</option><option value="declined">Не сможем заказать</option><option value="cancelled">Отменена клиентом</option></select></label>
+            <label>Торговая точка<select name="warehouse"><option value="all">Все</option><option value="main">8 Марта, 8</option><option value="sample">Образцовый рынок</option></select></label>
+            <label>С даты (МСК)<input type="date" name="date_from"></label>
+            <label>По дату (МСК)<input type="date" name="date_to"></label>
+            <div class="filter-actions"><button class="primary-button" type="submit">Найти</button><button type="reset">Сбросить</button></div>
+          </form>
+          <div class="list-heading"><strong id="supply-count"></strong><button id="supply-refresh" type="button">Обновить</button></div>
+          <div id="supply-items" class="request-list"></div>
+        </section>
+        <section id="supply-demand-view" aria-label="Сводка открытого спроса" hidden>
+          <p class="muted">Все открытые заявки независимо от фильтров списка. Товары из каталога объединяются по торговой точке и единице измерения; произвольные названия остаются отдельными.</p>
+          <div class="list-heading"><strong id="demand-count"></strong><button id="demand-refresh" type="button">Обновить</button></div>
+          <div id="demand-items" class="request-list"></div>
+        </section>
+        <p id="supply-message" role="status" aria-live="polite"></p>
+        <nav class="supply-pager" aria-label="Страницы заявок">
+          <button type="button" id="supply-prev">← Назад</button><span id="supply-page"></span><button type="button" id="supply-next">Далее →</button>
+        </nav>
+      </section>
     </div>
+    <dialog id="supply-detail" aria-labelledby="detail-title">
+      <div class="detail-heading"><h2 id="detail-title">Заявка</h2><button id="detail-close" type="button">Закрыть</button></div>
+      <div id="detail-body"></div>
+      <form id="detail-form" hidden>
+        <label>Новый статус<select id="detail-status" required></select></label>
+        <label>Комментарий для клиента<textarea id="detail-reason" maxlength="500" rows="3"></textarea></label>
+        <p class="muted" id="detail-hint"></p>
+        <button id="detail-submit" class="primary-button" type="submit">Сохранить статус</button>
+      </form>
+      <p id="detail-message" role="status" aria-live="polite"></p>
+    </dialog>
   </main>
 </body>
 </html>

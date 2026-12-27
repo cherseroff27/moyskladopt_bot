@@ -1,6 +1,7 @@
 """Общий кабинет ЕЦЗ и HTTP API ручной классификации."""
 from dataclasses import asdict
 from pathlib import Path
+import asyncio
 import hashlib
 import json
 import re
@@ -12,6 +13,7 @@ from app.core.security import is_admin
 from app.db.database import async_session_factory
 from app.services import product_classification_service as service
 from app.web.classification_auth import Sessions, verify_init_data, verify_login_widget
+from app.web.supply_requests_api import install_supply_routes
 
 ASSETS = Path(__file__).parent
 
@@ -59,6 +61,12 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     def actor(request):
         return sessions.get(request.cookies.get('ecz_classify'))
 
+    def require_admin(request):
+        identity = actor(request)
+        if not is_admin(identity):
+            raise PermissionError('Раздел доступен только администратору')
+        return identity
+
     def same_origin(request):
         expected = public_origin or f'{request.scheme}://{request.host}'
         if request.headers.get('Origin') != expected:
@@ -77,8 +85,10 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         # Старый браузерный кеш JS/CSS не должен переживать обновление приложения.
         # Версия вычисляется по содержимому, без ручной правки HTML при каждом релизе.
         html = (ASSETS / name).read_text(encoding='utf-8')
-        for suffix in ('css', 'js'):
-            asset = f'{Path(name).stem}.{suffix}'
+        assets = [f'{Path(name).stem}.{suffix}' for suffix in ('css', 'js')]
+        if name == 'admin.html':
+            assets.append('admin_supply.js')
+        for asset in assets:
             version = hashlib.sha256((ASSETS / asset).read_bytes()).hexdigest()[:16]
             html = html.replace(f'"/{asset}"', f'"/{asset}?v={version}"')
         return web.Response(text=html, content_type='text/html', headers={
@@ -87,6 +97,16 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
 
     async def page(request):
         return html_asset('admin.html')
+
+    async def supply_page(request):
+        try:
+            require_admin(request)
+        except PermissionError:
+            return web.HTTPFound('/')
+        return html_asset('admin.html')
+
+    async def admin_supply_js(request):
+        return web.FileResponse(ASSETS / 'admin_supply.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
 
     async def classification_page(request):
         try:
@@ -227,7 +247,17 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
                                                                expected_changed=payload['expected_changed'])
         return web.json_response(result)
 
+    async def send_supply_notification(telegram_id, message):
+        from aiogram import Bot
+        async with Bot(token=token) as bot:
+            await asyncio.wait_for(bot.send_message(telegram_id, message, parse_mode='HTML'), timeout=10)
+
+    # Одноразовый локальный вход не получает токена и не отправляет сообщения.
+    install_supply_routes(app, require_admin=require_admin, same_origin=same_origin,
+                          notify=send_supply_notification if public_origin and token else None)
     app.router.add_get('/', page)
+    app.router.add_get('/supply-requests', supply_page)
+    app.router.add_get('/admin_supply.js', admin_supply_js)
     app.router.add_get('/classification', classification_page)
     app.router.add_get('/admin.js', admin_js)
     app.router.add_get('/admin.css', admin_css)

@@ -26,6 +26,21 @@ function showAccount(profile) {
   $('identity').textContent = 'Сотрудник ' + profile.actor;
   $('role').textContent = admin ? 'Администратор' : 'Классификатор';
   $('planned').hidden = !admin;
+  $('supply-nav').hidden = !admin;
+  $('supply-module').hidden = !admin;
+  const supply = location.pathname === '/supply-requests';
+  if (supply && !admin) { location.replace('/'); return; }
+  $('overview').hidden = supply;
+  $('supply-section').hidden = !supply;
+  if (supply) {
+    document.title = 'Заявки на поставку · ЕЦЗ';
+    const overviewLink = document.querySelector('.nav-link.current');
+    overviewLink.classList.remove('current');
+    overviewLink.removeAttribute('aria-current');
+    $('supply-nav').classList.add('current');
+    $('supply-nav').setAttribute('aria-current', 'page');
+    window.ESupply.start();
+  }
   $('login').hidden = true;
   $('account').hidden = false;
   $('workspace').hidden = false;
@@ -121,10 +136,11 @@ $('logout').addEventListener('click', async () => {
   try {
     await api('/api/logout', {});
     $('telegram-login').replaceChildren();
+    if (location.pathname !== '/') { location.replace('/'); return; }
     showLogin('Вы вышли из кабинета.');
     $('retry').hidden = false;
   } catch {
-    $('workspace-message').textContent = 'Не удалось завершить сессию. Повторите выход.';
+    $(location.pathname === '/supply-requests' ? 'supply-message' : 'workspace-message').textContent = 'Не удалось завершить сессию. Повторите выход.';
   } finally {
     $('logout').disabled = false;
   }

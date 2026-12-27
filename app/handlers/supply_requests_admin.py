@@ -19,7 +19,7 @@ from app.models.client import Client
 from app.models.supply_request import SupplyRequest
 from app.services.supply_request_service import (
     STATUSES, TRANSITIONS, WAREHOUSES, RequestError, admin_transition,
-    clean_note, export_csv, list_for_admin, validate_request_id,
+    clean_note, export_csv, list_for_admin, validate_request_id, status_notification_text,
 )
 from app.states.supply_request import SupplyRequestAdminStates
 from app.ui.client import BTN_ADMIN_REQUESTS
@@ -204,11 +204,7 @@ async def perform_change(callback_or_message: Message | CallbackQuery, *, rid: i
     await message.answer(f"✅ Заявка №{rid}: {esc(STATUSES[new_status])}", parse_mode="HTML",
                          reply_markup=keyboard([Button(text="Открыть заявку", callback_data=f"rqa:view:{rid}")]))
     if owner_telegram_id:
-        text = (f"🛒 <b>Обновление заявки №{rid}</b>\n\n"
-                f"Товар: {esc(product)}\nНовый статус: <b>{esc(STATUSES[new_status])}</b>\n")
-        if reason:
-            text += f"Комментарий: {esc(reason)}\n"
-        text += "\nЗаявка не резервирует товар. Сведения о готовности уточняйте у сотрудника ЕЦЗ."
+        text = status_notification_text(rid, product, new_status, reason)
         try:
             await callback_or_message.bot.send_message(owner_telegram_id, text, parse_mode="HTML")
         except TelegramAPIError:

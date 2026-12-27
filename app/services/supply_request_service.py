@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import html
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -39,6 +40,10 @@ _QUANTITY_RE = re.compile(r"^([0-9]{1,7}(?:[.,][0-9]{1,3})?)\s+([a-zA-Zа-яА-�
 
 class RequestError(ValueError):
     pass
+
+
+class RequestConflict(RequestError):
+    """Карточка устарела из-за изменения в другом интерфейсе."""
 
 
 def clean_name(text: str) -> str:
@@ -194,13 +199,16 @@ async def list_for_admin(session: AsyncSession, *, status_group: str = "new", pa
 
 
 async def admin_transition(session: AsyncSession, *, admin_id: int, request_id: int,
-                           new_status: str, reason: str | None = None) -> tuple[SupplyRequest, int]:
+                           new_status: str, reason: str | None = None,
+                           expected_status: str | None = None) -> tuple[SupplyRequest, int]:
     if not isinstance(admin_id, int) or admin_id <= 0:
         raise RequestError("Некорректный сотрудник")
     rid = validate_request_id(request_id)
     request = await session.scalar(select(SupplyRequest).where(SupplyRequest.id == rid).with_for_update())
     if request is None:
         raise RequestError("Заявка не найдена")
+    if expected_status is not None and request.status != expected_status:
+        raise RequestConflict("Статус заявки уже изменился. Откройте карточку заново")
     if new_status not in TRANSITIONS.get(request.status, ()):
         raise RequestError("Статус заявки уже изменён или переход недопустим. Обновите карточку")
     note = clean_note(reason, required=(new_status == "declined"))
@@ -212,6 +220,15 @@ async def admin_transition(session: AsyncSession, *, admin_id: int, request_id: 
                                      from_status=previous, to_status=new_status, comment=note))
     owner_telegram_id = await session.scalar(select(Client.telegram_id).where(Client.id == request.client_id))
     return request, owner_telegram_id
+
+
+def status_notification_text(request_id: int, product: str, new_status: str, reason: str | None) -> str:
+    """Один и тот же текст для изменения заявки из Telegram и веб-кабинета."""
+    text = (f"🛒 <b>Обновление заявки №{request_id}</b>\n\n"
+            f"Товар: {html.escape(product, quote=False)}\nНовый статус: <b>{html.escape(STATUSES[new_status], quote=False)}</b>\n")
+    if reason:
+        text += f"Комментарий: {html.escape(reason, quote=False)}\n"
+    return text + "\nЗаявка не резервирует товар. Сведения о готовности уточняйте у сотрудника ЕЦЗ."
 
 
 def export_cell(text_value: object) -> str:
