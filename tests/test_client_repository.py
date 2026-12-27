@@ -14,7 +14,7 @@ import unittest
 from sqlalchemy import func, select
 
 from app.db.database import async_session_factory, engine
-from tests.db_safety import assert_test_database
+from tests.db_safety import assert_test_database, database_test
 from app.models.client import Client
 from app.repositories.client import (
     create_client,
@@ -23,6 +23,7 @@ from app.repositories.client import (
 )
 
 
+@database_test
 class ClientRepositoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # Fail closed BEFORE opening a session or issuing SQL.

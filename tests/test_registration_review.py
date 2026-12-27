@@ -15,7 +15,7 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from app.db.database import async_session_factory, engine
-from tests.db_safety import assert_test_database
+from tests.db_safety import assert_test_database, database_test
 from app.models.client import Client
 from app.models.registration_decision import RegistrationDecision
 from app.services.registration_review_service import (
@@ -27,6 +27,7 @@ from app.services.registration_review_service import (
 TEST_ADMIN_ID = 111222333
 
 
+@database_test
 class RegistrationReviewTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # Fail closed BEFORE opening a session or issuing SQL.

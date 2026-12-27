@@ -70,8 +70,8 @@ def first_keyboard() -> Markup:
 
 def warehouses_keyboard() -> Markup:
     return keyboard(
-        [Button(text="🏬 Основной склад", callback_data="rq:wh:main")],
-        [Button(text="📍 Образцовый 2 ФЕНИКС", callback_data="rq:wh:sample")],
+        [Button(text=f"🏬 {WAREHOUSES['main']}", callback_data="rq:wh:main")],
+        [Button(text=f"📍 {WAREHOUSES['sample']}", callback_data="rq:wh:sample")],
         [Button(text="❌ Отменить", callback_data="rq:abort")],
     )
 

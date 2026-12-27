@@ -13,6 +13,7 @@ from app.models.stock_warehouse import (
     RESTOCK_EVENT, WAREHOUSE_CODES, WarehouseStockEvent, WarehouseStockItem, WarehouseStockSyncState,
 )
 from app.services.low_stock_policy import DECREASE_EVENT
+from app.services.stock_event_baseline import recent_event_baseline
 
 LOCK_ID = 2026103101  # Тот же lock, что у старого синхронизатора.
 ZERO = Decimal("0")
@@ -36,6 +37,7 @@ class WarehouseSyncSummary:
     events: list[WarehouseEventInfo]
     missing_from_catalog: dict[str, int] = field(default_factory=dict)
     stale_zeroed: dict[str, int] = field(default_factory=dict)
+    events_rebased_warehouses: tuple[str, ...] = ()
 
 
 async def sync_warehouse_snapshot(
@@ -75,6 +77,9 @@ async def sync_warehouse_snapshot(
     missing_from_catalog = {code: 0 for code in WAREHOUSE_CODES}
     stale_zeroed = {code: 0 for code in WAREHOUSE_CODES}
     now = datetime.now(timezone.utc)
+    rebased = tuple(code for code in WAREHOUSE_CODES if code not in first and not recent_event_baseline(
+        states[code].completed_runs, getattr(states[code], "last_completed_at", None), now,
+    ))
 
     for product_id, product in catalog_by_id.items():
         for code in WAREHOUSE_CODES:
@@ -84,7 +89,7 @@ async def sync_warehouse_snapshot(
             after = current.free_on_hand if current else ZERO
             before_item = previous.get((product_id, code))
             before = Decimal(before_item.free_on_hand) if before_item is not None else ZERO
-            if code not in first:
+            if code not in first and code not in rebased:
                 if before <= 0 < after:
                     events.append(WarehouseEventInfo(product_id, code, product.name, RESTOCK_EVENT, before, after))
                 elif after > before > 0:
@@ -148,4 +153,4 @@ async def sync_warehouse_snapshot(
             state.last_item_count = len(catalog)
             state.last_completed_at = now
 
-    return WarehouseSyncSummary(len(catalog), first, events, missing_from_catalog, stale_zeroed)
+    return WarehouseSyncSummary(len(catalog), first, events, missing_from_catalog, stale_zeroed, rebased)

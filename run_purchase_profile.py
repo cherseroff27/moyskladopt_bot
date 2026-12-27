@@ -42,7 +42,7 @@ async def run(client_id: int | None, limit: int, business_type: str | None = Non
                     "WHERE table_schema = 'public' AND table_name = 'purchase_history_sync_state' "
                     "AND column_name = 'counterparty_id')"
                 )):
-                    raise RuntimeError("Сначала выполните python apply_purchase_history.py --apply")
+                    raise RuntimeError("Сначала проверьте схему: python run_schema_audit.py. Для обновления используйте run_schema_migrations.py с --apply и --backup.")
                 profile = await load_purchase_profile(session, client_id, limit=limit)
         print_profile(client_id, profile, limit)
     finally:

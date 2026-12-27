@@ -49,16 +49,16 @@ class BusinessViewTests(unittest.TestCase):
         profile = profile_for(["Соус <Острый> & мёд"], stamps={"main": NOW, "sample": NOW})
         rendered, keyboard = ui._business_view(profile, 1, now=NOW)
         self.assertIn("Соус &lt;Острый&gt; &amp; мёд", rendered)
-        self.assertIn("Основной склад — 3 шт", rendered)
-        self.assertIn("Образцовый 2 ФЕНИКС — нет в наличии", rendered)
+        self.assertIn("8 Марта, 8 — 3 шт", rendered)
+        self.assertIn("Образцовый рынок — нет в наличии", rendered)
         self.assertIn("10:00 МСК", rendered)
         self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, f"ux:bitem:{PRODUCT_ID}:1")
 
     def test_stale_stock_and_missing_snapshot_are_distinct(self):
         profile = profile_for(["Соус"], stamps={"main": NOW - timedelta(minutes=31)})
         rendered, _ = ui._business_view(profile, 1, now=NOW)
-        self.assertIn("Основной склад — требуется обновление", rendered)
-        self.assertIn("Образцовый 2 ФЕНИКС — нет данных", rendered)
+        self.assertIn("8 Марта, 8 — требуется обновление", rendered)
+        self.assertIn("Образцовый рынок — нет данных", rendered)
         self.assertNotIn("3 шт", rendered)
 
     def test_second_page_keeps_return_page_in_product_button(self):
@@ -72,7 +72,8 @@ class BusinessViewTests(unittest.TestCase):
     def test_empty_profile_links_to_catalog(self):
         rendered, keyboard = ui._business_view(profile_for(["Дрожжи"], business="Другое"), 1, now=NOW)
         self.assertIn("подборки пока нет", rendered)
-        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "ux:search")
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "ux:business:refresh")
+        self.assertEqual(keyboard.inline_keyboard[1][0].callback_data, "ux:search")
 
 
 class BusinessNavigationTests(unittest.IsolatedAsyncioTestCase):
@@ -82,13 +83,17 @@ class BusinessNavigationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ui, "_private_message", return_value=True), \
                 patch.object(ui, "require_active_client", new_callable=AsyncMock) as access, \
                 patch.object(ui, "async_session_factory") as factory, \
-                patch.object(ui, "load_purchase_profile", new_callable=AsyncMock) as load:
+                patch.object(ui, "load_manual_business_profile", new_callable=AsyncMock) as load:
             factory.return_value.__aenter__.return_value = AsyncMock()
             access.return_value = SimpleNamespace(id=172)
             load.return_value = profile_for(["Соус"])
+            state.get_data = AsyncMock(return_value={})
+            state.update_data = AsyncMock()
             await ui.menu_button(message, state)
         self.assertEqual(access.await_args.args[1], 321)
         self.assertEqual(load.await_args.args[1], 172)
+        self.assertEqual(load.await_args.kwargs["selected_ids"], None)
+        self.assertEqual(len(state.update_data.await_args.kwargs["ux_business_ids"]), 1)
         self.assertIn("Для вашего бизнеса", message.answer.await_args.args[0])
 
     async def test_access_denied_stops_profile_query(self):
@@ -97,7 +102,7 @@ class BusinessNavigationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ui, "_private_message", return_value=True), \
                 patch.object(ui, "require_active_client", new_callable=AsyncMock) as access, \
                 patch.object(ui, "async_session_factory") as factory, \
-                patch.object(ui, "load_purchase_profile", new_callable=AsyncMock) as load:
+                patch.object(ui, "load_manual_business_profile", new_callable=AsyncMock) as load:
             factory.return_value.__aenter__.return_value = AsyncMock()
             access.side_effect = ui.SubscriptionAccessError("Доступ закрыт")
             await ui.menu_button(message, state)
@@ -127,3 +132,15 @@ class BusinessNavigationTests(unittest.IsolatedAsyncioTestCase):
             await ui.paginate_business(callback, None)
         show.assert_not_awaited()
         self.assertTrue(callback.answer.await_args.kwargs["show_alert"])
+
+    async def test_page_reuses_selection_and_refresh_requests_new_selection(self):
+        state = SimpleNamespace(set_state=AsyncMock())
+        with patch.object(ui, "_private_callback", return_value=True), \
+                patch.object(ui, "_show_business", new_callable=AsyncMock) as show:
+            for value in ("ux:business:2", "ux:business:refresh"):
+                callback = SimpleNamespace(data=value, answer=AsyncMock())
+                await ui.paginate_business(callback, state)
+            self.assertEqual(show.await_args_list[0].args[1:], (2, state))
+            self.assertFalse(show.await_args_list[0].kwargs['refresh'])
+            self.assertEqual(show.await_args_list[1].args[1:], (1, state))
+            self.assertTrue(show.await_args_list[1].kwargs['refresh'])

@@ -1,0 +1,5 @@
+# Optional, only for run_catalog_model_preview.py.
+-r requirements.txt
+numpy==2.5.4
+onnxruntime==1.31.1
+tokenizers==0.23.3

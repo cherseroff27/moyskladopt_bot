@@ -6,9 +6,9 @@ from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Identi
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.core.trading_points import WAREHOUSE_NAMES
 
 WAREHOUSE_CODES = ("main", "sample")
-WAREHOUSE_NAMES = {"main": "Основной склад", "sample": "Образцовый"}
 RESTOCK_EVENT = "became_available"
 DOCUMENT_ARRIVAL_EVENT = "document_arrival"
 

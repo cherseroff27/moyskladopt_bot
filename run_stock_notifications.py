@@ -152,7 +152,7 @@ async def main(args) -> None:
             ))
             arrivals_enabled = await notification_schema_ready(session)
         if not ready:
-            raise RuntimeError("Обновите схему: python apply_personal_stock_notifications.py --apply")
+            raise RuntimeError("Сначала проверьте схему: python run_schema_audit.py. Для обновления используйте run_schema_migrations.py с --apply и --backup.")
         now = datetime.now(timezone.utc)
         parameters = dict(min_event_id=min_event_id, now=now, cutoff=now - timedelta(hours=EVENT_TTL_HOURS))
         policy = LowStockPolicy(

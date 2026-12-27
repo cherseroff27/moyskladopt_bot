@@ -9,9 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.integrations.moysklad.stock import StockRow
 from app.models.stock import StockEvent, StockItem, StockSyncState
 from app.services.stock_detection import AvailabilityEvent, detect_availability_events
+from app.services.stock_event_baseline import recent_event_baseline
 
 LOCK_ID = 2026103101
 ZERO = Decimal("0")
+MASS_MISSING_LIMIT = 20
+MASS_MISSING_FRACTION = 0.05
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,29 @@ class StockSyncSummary:
     events: list[AvailabilityEvent]
     missing_from_report: int = 0
     stale_zeroed: int = 0
+    events_rebased: bool = False
+
+
+def mass_disappearance_ids(old_items, incoming_ids: set[str], state) -> set[str]:
+    """Guard abrupt losses from the last successful snapshot, not historical rows.
+
+    A disappeared item stays in stock_items for subscriptions and event history.
+    Its last_seen_at is deliberately left at the last real observation, so it
+    must not count as a fresh loss during every subsequent sync.
+    """
+    missing = {item.moysklad_id: item for item in old_items
+               if item.moysklad_id not in incoming_ids}
+    if state is not None and state.last_completed_at is not None and state.last_item_count > 0:
+        recently_missing = {uid for uid, item in missing.items()
+                            if item.last_seen_at == state.last_completed_at}
+        denominator = state.last_item_count
+    else:
+        recently_missing = set(missing)
+        denominator = len(old_items)
+    if (len(recently_missing) >= MASS_MISSING_LIMIT
+            and len(recently_missing) > denominator * MASS_MISSING_FRACTION):
+        return recently_missing
+    return set()
 
 
 async def sync_stock_snapshot(
@@ -28,6 +54,7 @@ async def sync_stock_snapshot(
     rows: list[StockRow],
     *,
     apply: bool,
+    verified_missing_ids: frozenset[str] = frozenset(),
 ) -> StockSyncSummary:
     """Вызывается внутри session.begin(); commit остаётся на вызывающей стороне.
 
@@ -49,15 +76,21 @@ async def sync_stock_snapshot(
     old_by_id = {item.moysklad_id: item for item in old_items}
     previous = {item.moysklad_id: Decimal(item.free_on_hand) for item in old_items}
     first_snapshot = state is None or state.completed_runs == 0
-    events = detect_availability_events(rows, previous, has_baseline=not first_snapshot)
+    now = datetime.now(timezone.utc)
+    fresh_baseline = state is not None and recent_event_baseline(
+        state.completed_runs, state.last_completed_at, now,
+    )
+    events_rebased = not first_snapshot and not fresh_baseline
+    events = detect_availability_events(rows, previous, has_baseline=fresh_baseline)
     incoming_ids = set(ids)
     missing_ids = set(old_by_id) - incoming_ids
 
     # Защита от массового обнуления, если выдача вдруг изменила состав.
     # Пагинацию и meta.size также проверяет fetch_full_stock().
-    if len(missing_ids) >= 20 and len(missing_ids) > len(old_by_id) * 0.05:
+    guarded = mass_disappearance_ids(old_items, incoming_ids, state)
+    if guarded and not guarded.issubset(verified_missing_ids):
         raise ValueError(
-            f"Отчёт потерял {len(missing_ids)} из {len(old_by_id)} ранее известных товаров. "
+            f"Отчёт потерял {len(guarded)} товаров из последнего успешного снимка. "
             "Массовое обнуление запрещено: проверьте фильтры, архив и полноту API."
         )
 
@@ -66,9 +99,8 @@ async def sync_stock_snapshot(
         if Decimal(old_by_id[product_id].free_on_hand) != 0
     )
     if not apply:
-        return StockSyncSummary(len(rows), first_snapshot, events, len(missing_ids), stale_zeroed)
+        return StockSyncSummary(len(rows), first_snapshot, events, len(missing_ids), stale_zeroed, events_rebased)
 
-    now = datetime.now(timezone.utc)
     for row in rows:
         item = old_by_id.get(row.moysklad_id)
         if item is None:
@@ -111,4 +143,4 @@ async def sync_stock_snapshot(
     state.last_item_count = len(rows)
 
     # Снижение или исчезновение наличия НЕ создаёт событий поступления.
-    return StockSyncSummary(len(rows), first_snapshot, events, len(missing_ids), stale_zeroed)
+    return StockSyncSummary(len(rows), first_snapshot, events, len(missing_ids), stale_zeroed, events_rebased)

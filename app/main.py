@@ -8,11 +8,13 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from app.core.config import settings
 from app.db.database import engine
+from app.integrations.telegram_inline_settings import enable_inline_search
 
 from app.handlers.start import router as start_router
 from app.handlers.registration import router as registration_router
 from app.handlers.stock_subscriptions import router as stock_subscriptions_router
 from app.handlers.client_ui import router as client_ui_router
+from app.handlers.inline_search import router as inline_search_router
 from app.handlers.supply_requests import router as supply_requests_router
 from app.handlers.supply_requests_admin import router as supply_requests_admin_router
 from app.handlers.admin.applications import router as admin_router
@@ -43,10 +45,16 @@ async def main():
     dp.include_router(supply_requests_admin_router)
     dp.include_router(supply_requests_router)
     dp.include_router(client_ui_router)
+    dp.include_router(inline_search_router)
     # Поддерживаем старые inline-кнопки sub:add / sub:del из прежних сообщений.
     dp.include_router(stock_subscriptions_router)
 
     try:
+        try:
+            await enable_inline_search(bot)
+            print("[BOT] Живой поиск Telegram: inline-режим включён", flush=True)
+        except TelegramAPIError as error:
+            logging.warning("Не удалось включить живой поиск Telegram: %s", error)
         try:
             await bot.set_my_commands([
                 BotCommand(command="start", description="Начало работы / регистрация"),

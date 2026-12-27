@@ -43,7 +43,7 @@ async def run(args) -> None:
                 "AND column_name = 'counterparty_id')"
             ))
         if db_name != "moyskladopt_bot_test_db" or lines_table is None or state_table is None or not link_column:
-            raise RuntimeError("Выполните python apply_purchase_history.py --apply")
+            raise RuntimeError("Сначала проверьте схему: python run_schema_audit.py. Для обновления используйте run_schema_migrations.py с --apply и --backup.")
         async with async_session_factory() as session:
             client = await require_verified_client(session, args.client_id, for_update=args.summary)
             agent_id = client.moysklad_id

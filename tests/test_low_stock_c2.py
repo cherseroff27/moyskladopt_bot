@@ -35,7 +35,7 @@ class LowStockTests(unittest.TestCase):
         payload = Delivery(1, "token", 123, "Бриошь", "sample", Decimal("1.25"), NOW,
                            LowStockDetails(ITEM_ID, Decimal(8), "ящ", NOW, True))
         message = format_stock_message(payload)
-        for value in ("ТЕСТ ЕЦЗ", "Образцовый 2 ФЕНИКС", "1,25 ящ", "11:00 МСК"):
+        for value in ("ТЕСТ ЕЦЗ", "Образцовый рынок", "1,25 ящ", "11:00 МСК"):
             self.assertIn(value, message)
         keyboard = low_stock_keyboard(ITEM_ID, "https://example.org/app")
         self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, f"ux:litem:{ITEM_ID}")
@@ -59,7 +59,9 @@ class LowStockSnapshotTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(moysklad_id=ITEM_ID, warehouse_code=code, free_on_hand=Decimal(10))
             for code in ("main", "sample")
         ]
-        states = [SimpleNamespace(warehouse_code=code, completed_runs=2) for code in ("main", "sample")]
+        states = [SimpleNamespace(warehouse_code=code, completed_runs=2,
+                                  last_completed_at=datetime.now(timezone.utc))
+                  for code in ("main", "sample")]
         session = SimpleNamespace(
             scalars=AsyncMock(side_effect=[Mock(all=lambda: previous), Mock(all=lambda: states)]),
             add=Mock(),

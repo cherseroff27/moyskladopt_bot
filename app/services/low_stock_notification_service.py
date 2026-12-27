@@ -17,12 +17,13 @@ from app.services.low_stock_policy import DECREASE_EVENT, LOW_STOCK_DEMO, LowSto
 from app.services.personal_stock_service import STOCK_FRESHNESS
 
 
-def recent_low_stock_delivery(client_id, event, since: datetime):
+def recent_low_stock_delivery(client_id, event, since: datetime, *, min_event_id: int = 0):
     prior_event = aliased(WarehouseStockEvent)
     prior_job = aliased(StockNotification)
     return exists().where(
         prior_job.client_id == client_id,
         prior_job.event_id == prior_event.id,
+        prior_event.id > min_event_id,
         prior_job.source == "subscription",
         prior_job.status == "sent",
         prior_job.sent_at > since,
@@ -55,7 +56,8 @@ def low_stock_candidates(policy: LowStockPolicy, allowed_ids: frozenset[int], *,
             stock.free_on_hand > 0, stock.free_on_hand <= event.quantity_after,
             state.completed_runs > 0, state.last_completed_at.between(now - STOCK_FRESHNESS, now),
             stock.last_seen_at >= state.last_completed_at,
-            ~recent_low_stock_delivery(sub.client_id, event, event.detected_at - policy.cooldown),
+            ~recent_low_stock_delivery(sub.client_id, event, event.detected_at - policy.cooldown,
+                                       min_event_id=min_event_id),
         )
         .distinct(sub.client_id, event.moysklad_id, event.warehouse_code)
         .order_by(sub.client_id, event.moysklad_id, event.warehouse_code, event.detected_at.desc(), event.id.desc())
@@ -87,7 +89,7 @@ class LowStockDetails:
 
 
 async def low_stock_details(session: AsyncSession, client_id: int, event: WarehouseStockEvent,
-                            policy: LowStockPolicy, now: datetime) -> tuple[Decimal, LowStockDetails] | None:
+                            policy: LowStockPolicy, now: datetime, *, min_event_id: int = 0) -> tuple[Decimal, LowStockDetails] | None:
     # Сериализация предупреждений по подписке. Отписка использует ту же строку.
     subscription = await session.scalar(select(StockSubscription.id).where(
         StockSubscription.client_id == client_id,
@@ -106,7 +108,8 @@ async def low_stock_details(session: AsyncSession, client_id: int, event: Wareho
                state.completed_runs > 0, state.last_completed_at.between(now - STOCK_FRESHNESS, now),
                stock.last_seen_at >= state.last_completed_at,
                stock.free_on_hand <= event.quantity_after,
-               ~recent_low_stock_delivery(client_id, event, event.detected_at - policy.cooldown),
+               ~recent_low_stock_delivery(client_id, event, event.detected_at - policy.cooldown,
+                                          min_event_id=min_event_id),
            ))).one_or_none()
     if row is None or not policy.qualifies(event.quantity_before, row.free_on_hand, row.unit_name):
         return None

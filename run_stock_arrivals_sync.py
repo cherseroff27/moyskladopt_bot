@@ -46,21 +46,23 @@ async def run(args: argparse.Namespace) -> None:
                 print("[ARRIVALS] Уведомления о поступлениях ещё не включены.")
                 return
             if args.init_schema or args.init_notifications:
-                conn = await session.connection()
-                for table in tables:
-                    await conn.run_sync(table.create, checkfirst=True)
+                required_tables = list(tables)
                 if args.init_notifications:
-                    if await session.scalar(text("SELECT to_regclass('public.stock_warehouse_events')")) is None:
-                        raise RuntimeError("Сначала установите схему складских событий")
-                    for model in (StockArrivalEvent, StockArrivalNotificationStart, StockArrivalRestockWindow):
-                        await conn.run_sync(model.__table__.create, checkfirst=True)
+                    required_tables.extend(model.__table__ for model in (
+                        StockArrivalEvent, StockArrivalNotificationStart, StockArrivalRestockWindow,
+                    ))
+                for table in required_tables:
+                    exists = await session.scalar(text("SELECT to_regclass(:name)"), {"name": f"public.{table.name}"})
+                    if exists is None:
+                        raise RuntimeError("Сначала примените Alembic через run_schema_migrations.py; отсутствует " + table.name)
+                if args.init_notifications:
                     await session.execute(insert(StockArrivalNotificationStart).values(id=1)
                                           .on_conflict_do_nothing(index_elements=["id"]))
                     started_at = (await session.get(StockArrivalNotificationStart, 1)).started_at
             else:
                 for table in tables:
                     if await session.scalar(text("SELECT to_regclass(:name)"), {"name": f"public.{table.name}"}) is None:
-                        raise RuntimeError("Сначала выполните python run_stock_arrivals_sync.py --init-schema")
+                        raise RuntimeError("Сначала примените Alembic через run_schema_migrations.py")
 
                 end = datetime.now(MSK).replace(tzinfo=None, microsecond=0) + timedelta(seconds=1)
                 start = end - timedelta(days=args.days)
@@ -71,7 +73,7 @@ async def run(args: argparse.Namespace) -> None:
         if args.init_notifications:
             print(f"[ARRIVALS] Очередь поступлений готова · точка отсчёта {started_at.astimezone(MSK):%d.%m.%Y %H:%M:%S} МСК.")
         elif args.init_schema:
-            print("[ARRIVALS] Таблицы поступлений готовы в тестовой PostgreSQL.")
+            print("[ARRIVALS] Таблицы поступлений проверены; схема создаётся только Alembic.")
         else:
             print(f"[ARRIVALS] Период МСК: {start:%d.%m.%Y %H:%M:%S} — {end:%d.%m.%Y %H:%M:%S} (конец исключён)")
             print(f"[ARRIVALS] Приёмок: {sum(doc.kind == 'supply' for doc in documents)}; "
@@ -87,7 +89,7 @@ async def run(args: argparse.Namespace) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--init-schema", action="store_true", help="Создать таблицы поступлений в тестовой БД")
+    mode.add_argument("--init-schema", action="store_true", help="Проверить таблицы поступлений после Alembic")
     mode.add_argument("--init-notifications", action="store_true", help="Подготовить события и сохранить точку отсчёта")
     mode.add_argument("--apply", action="store_true", help="Сохранить документы в тестовой БД")
     mode.add_argument("--worker", action="store_true", help="Сохранить документы после включения уведомлений")

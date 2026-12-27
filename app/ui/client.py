@@ -8,8 +8,10 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardBu
 
 BTN_SEARCH = "🔎 Найти товар"
 BTN_SUBSCRIPTIONS = "🔔 Мои подписки"
-BTN_WAREHOUSES = "🏬 Склады"
+BTN_WAREHOUSES = "🏬 Торговые точки"
+LEGACY_BTN_WAREHOUSES = "🏬 Склады"
 BTN_PROFILE = "👤 Мой профиль"
+BTN_APP = "📲 Приложение ЕЦЗ"  # Поддержка ранее отправленной клавиатуры.
 BTN_APP_ANDROID = "📲 Приложение для Android"
 BTN_APP_IOS = "📲 Приложение для iOS"
 BTN_HELP = "❓ Помощь"
@@ -22,7 +24,7 @@ MENU_LABELS = frozenset({
     BTN_SEARCH, BTN_SUBSCRIPTIONS, BTN_WAREHOUSES, BTN_PROFILE, BTN_APP_ANDROID, BTN_APP_IOS,
     BTN_HELP, BTN_REQUEST, BTN_MY_REQUESTS, BTN_BUSINESS,
 })
-MENU_INPUTS = MENU_LABELS
+MENU_INPUTS = MENU_LABELS | {BTN_APP, LEGACY_BTN_WAREHOUSES}
 
 
 def main_keyboard(is_admin: bool = False) -> ReplyKeyboardMarkup:
@@ -65,11 +67,14 @@ def verified_app_url(raw_url: str | None) -> str | None:
         return None
 
 
-def app_link_rows(app_url_android: str | None, app_url_ios: str | None) -> list[list[InlineKeyboardButton]]:
+def app_link_rows(app_url_android: str | None, app_url_ios: str | None, *, compact: bool = False) -> list[list[InlineKeyboardButton]]:
     rows = []
-    for label, raw_url in ((BTN_APP_ANDROID, app_url_android), (BTN_APP_IOS, app_url_ios)):
+    for label, short_label, raw_url in ((BTN_APP_ANDROID, "📲 Android", app_url_android),
+                                         (BTN_APP_IOS, "📲 iOS", app_url_ios)):
         if url := verified_app_url(raw_url):
-            rows.append([InlineKeyboardButton(text=label, url=url)])
+            rows.append([InlineKeyboardButton(text=short_label if compact else label, url=url)])
+    if compact and rows:
+        return [[row[0] for row in rows]]
     return rows
 
 

@@ -1,7 +1,7 @@
 """Храним остатки и события отдельно от регистрационных данных клиентов."""
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, Numeric, String, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, Integer, Numeric, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -22,7 +22,7 @@ class StockItem(Base):
 class StockEvent(Base):
     __tablename__ = "stock_events"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     moysklad_id: Mapped[str] = mapped_column(ForeignKey("stock_items.moysklad_id", ondelete="RESTRICT"), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(40), nullable=False)
     quantity_before = mapped_column(Numeric(24, 6), nullable=False)

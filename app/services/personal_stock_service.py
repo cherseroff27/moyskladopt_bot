@@ -11,12 +11,10 @@ from app.models.personal_stock_preference import PersonalStockPreference
 from app.models.stock_notification import StockNotification
 from app.models.stock_subscription import StockSubscription
 from app.models.stock_warehouse import DOCUMENT_ARRIVAL_EVENT, RESTOCK_EVENT, WarehouseStockEvent
-from app.services.purchase_history_service import MSK
 from app.services.stock_arrival_notification_service import active_arrival
 from app.services.stock_warehouse_sync_service import STOCK_FRESHNESS
-from app.services.purchase_profile_service import (
-    CatalogItem, PurchaseProfileAccessError, Recommendation, load_catalog, load_purchase_profile,
-)
+from app.services.purchase_profile_service import CatalogItem, PurchaseProfileAccessError, Recommendation, load_catalog
+from app.services.manual_business_selection import load_manual_business_profile
 
 INTERVAL_LABELS = {24: "Не чаще раза в сутки", 72: "Не чаще раза в 3 дня"}
 PROFILE_LIMIT = 20
@@ -122,8 +120,9 @@ async def personal_candidates(
         if not by_product:
             continue
         try:
-            profile = await load_purchase_profile(session, preference.client_id, today=now.astimezone(MSK).date(),
-                                                  limit=PROFILE_LIMIT, catalog_snapshot=(catalog, stamps))
+            profile = await load_manual_business_profile(session, preference.client_id,
+                                                         limit=PROFILE_LIMIT, candidate_ids=set(by_product),
+                                                         catalog_snapshot=(catalog, stamps))
         except PurchaseProfileAccessError:
             continue
         recommendation = next((item for item in profile.recommendations if item.product.item_id in by_product), None)
@@ -155,6 +154,7 @@ async def current_personal_match(
 ) -> Recommendation | None:
     if await session.scalar(select(manual_subscription(client.id, event))):
         return None
-    profile = await load_purchase_profile(session, client.id, today=now.astimezone(MSK).date(), limit=PROFILE_LIMIT)
+    profile = await load_manual_business_profile(session, client.id, limit=PROFILE_LIMIT,
+                                                 candidate_ids={event.moysklad_id})
     return next((item for item in profile.recommendations if item.product.item_id == event.moysklad_id
                  and fresh_stock(item.product, event.warehouse_code, profile.warehouse_snapshots, now)), None)

@@ -12,6 +12,7 @@ from aiogram.types import (
     KeyboardButton, Message, ReplyKeyboardMarkup, ReplyKeyboardRemove,
 )
 
+from app.core.business_types import BUSINESS_TYPES
 from app.db.database import async_session_factory
 from app.services.client_service import submit_registration
 from app.states.registration import RegistrationStates
@@ -20,13 +21,6 @@ router = Router()
 BACK = "⬅️ Назад"
 CANCEL = "❌ Отмена регистрации"
 EDIT_FIELD = "registration_edit_field"
-
-BUSINESS_TYPES = {
-    "restaurant": "Ресторан", "cafe": "Кафе", "coffee_shop": "Кофейня",
-    "fastfood": "Фастфуд", "confectionery": "Кондитерская", "bakery": "Пекарня",
-    "grocery": "Продуктовый магазин", "production": "Пищевое производство",
-    "other": "Другое",
-}
 
 
 def _reply_nav(*, back: bool) -> ReplyKeyboardMarkup:

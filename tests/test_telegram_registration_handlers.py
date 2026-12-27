@@ -77,6 +77,35 @@ FULL_DATA = {
 
 
 class TelegramRegistrationHandlersTests(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_can_identify_private_media_channel_from_forward(self):
+        message = fake_message(user_id=543210)
+        message.reply_to_message = SimpleNamespace(forward_origin=SimpleNamespace(
+            chat=SimpleNamespace(id=-1001234567890, type="channel")))
+        with patch.object(start_handlers, "is_admin", return_value=True):
+            await start_handlers.media_channel_id(message)
+        message.answer.assert_awaited_once_with("TELEGRAM_MEDIA_CHAT_ID=-1001234567890")
+
+    async def test_old_product_start_link_opens_card_without_welcome_and_extra_button(self):
+        from uuid import UUID
+        item_id = str(UUID(int=100))
+        message = fake_message(user_id=543210)
+        message.bot = SimpleNamespace()
+        state = FakeFSM()
+        session, factory = fake_session_factory()
+        card = SimpleNamespace(image=None)
+        with patch.object(start_handlers, "async_session_factory", factory), \
+                patch.object(start_handlers, "start_registration", AsyncMock(
+                    return_value=SimpleNamespace(registration_status="active"))), \
+                patch("app.services.product_card_service.load_product_card", AsyncMock(return_value=card)) as load, \
+                patch("app.handlers.client_ui.render_item_card", return_value=("Карточка", "кнопки")), \
+                patch("app.ui.product_card.send_product_card", AsyncMock()) as send:
+            await start_handlers.command_start(
+                message, state, SimpleNamespace(args=f"item_{item_id}"))
+        load.assert_awaited_once_with(543210, item_id, detailed_stock=True)
+        send.assert_awaited_once_with(message.bot, 543210, "Карточка", "кнопки", None,
+                                      item_id=item_id)
+        message.answer.assert_not_awaited()
+
     async def test_01_start_responds_to_each_registration_status(self):
         cases = (
             ("pending", "Шаг 1 из 4", RegistrationStates.full_name),

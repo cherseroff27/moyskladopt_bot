@@ -7,7 +7,7 @@ from uuid import UUID
 from urllib.parse import urlsplit
 
 from app.integrations.moysklad.client import get_moysklad_http_client
-from app.integrations.moysklad.stock import MAX_PAGES, PAGE_LIMIT, _number
+from app.integrations.moysklad.stock import MAX_PAGES, PAGE_LIMIT, StockRow, _number
 from app.models.stock_warehouse import WAREHOUSE_CODES
 
 STORE_PATH = "/api/remap/1.2/entity/store"
@@ -177,3 +177,66 @@ def parse_by_store_rows(rows: list[dict], mapping: dict[str, str], *, catalog_id
 async def fetch_warehouse_quantities(mapping: dict[str, str], *, catalog_ids: set[str]) -> list[WarehouseQuantity]:
     rows = await fetch_pages(BYSTORE_PATH, params={"stockMode": "all", "groupBy": "variant"})
     return parse_by_store_rows(rows, mapping, catalog_ids=catalog_ids)
+
+
+async def fetch_balanced_warehouse_snapshot(
+    mapping: dict[str, str], catalog: list[StockRow],
+) -> tuple[list[StockRow], list[WarehouseQuantity], int]:
+    """Reconcile a non-archived zero-total item visible only in the by-store report.
+
+    Never discard an unmatched row carrying stock. Validate *all* stores and
+    read the item's own entity before adding its zero aggregate. Other report
+    disagreements still abort before either database snapshot is written.
+    """
+    rows = await fetch_pages(BYSTORE_PATH, params={"stockMode": "all", "groupBy": "variant"})
+    known = {item.moysklad_id for item in catalog}
+    extra = [row for row in rows if item_id_from_row(row) not in known]
+    if len(extra) > 10:
+        raise ValueError(f"В складском отчёте {len(extra)} позиций вне общего; снимок отклонён")
+    additions: list[StockRow] = []
+    for row in extra:
+        item_id = item_id_from_row(row)
+        meta = row.get("meta")
+        kind = meta.get("type") if isinstance(meta, dict) else None
+        if kind not in {"product", "variant", "bundle"} or id_from_meta(meta, entity=kind) != item_id:
+            raise ValueError("Несовпадающий тип или UUID товара в двух отчётах; снимок отклонён")
+        per_store = row.get("stockByStore")
+        if not isinstance(per_store, list) or not per_store:
+            raise ValueError("Нет складских строк для товара вне общего отчёта; снимок отклонён")
+        seen_stores: set[str] = set()
+        stock = reserve = Decimal(0)
+        has_physical_stock = False
+        for part in per_store:
+            if not isinstance(part, dict):
+                raise ValueError("Некорректная складская строка; снимок отклонён")
+            store_id = id_from_meta(part.get("meta"), entity="store")
+            if store_id in seen_stores:
+                raise ValueError("Дублирующий склад для товара вне общего отчёта; снимок отклонён")
+            seen_stores.add(store_id)
+            quantity = _number(part.get("stock"), "stock")
+            stock += quantity
+            reserve += _number(part.get("reserve"), "reserve")
+            has_physical_stock |= quantity != 0
+        if not has_physical_stock or stock != 0 or reserve != 0:
+            raise ValueError(
+                f"Для {item_id} сумма всех складов: stock={stock}, reserve={reserve}; "
+                "восстановить нулевой общий остаток нельзя, снимок отклонён"
+            )
+        response = await get_moysklad_http_client().get(
+            f"/api/remap/1.2/entity/{kind}/{item_id}", timeout=20.0,
+        )
+        response.raise_for_status()
+        item = response.json()
+        if (not isinstance(item, dict) or normalized_uuid(item.get("id")) != item_id
+                or item.get("archived") is not False):
+            raise ValueError("Карточка товара не подтверждена или архивирована; снимок отклонён")
+        name, article = item.get("name"), item.get("article")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 512:
+            raise ValueError("Некорректное название товара вне общего отчёта; снимок отклонён")
+        if article is not None and (not isinstance(article, str) or len(article.strip()) > 150):
+            raise ValueError("Некорректный артикул товара вне общего отчёта; снимок отклонён")
+        additions.append(StockRow(item_id, name.strip(), Decimal(0), Decimal(0),
+                                  article.strip() or None if isinstance(article, str) else None))
+    merged = [*catalog, *additions]
+    quantities = parse_by_store_rows(rows, mapping, catalog_ids={item.moysklad_id for item in merged})
+    return merged, quantities, len(additions)

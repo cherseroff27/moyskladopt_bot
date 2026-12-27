@@ -1,0 +1,33 @@
+name: ecz-thumbnail-store
+services:
+  thumbnails:
+    build: .
+    restart: unless-stopped
+    environment:
+      ECZ_UPLOAD_TOKEN: ${ECZ_UPLOAD_TOKEN:?Set the independent upload token}
+    volumes:
+      - thumbnails:/data
+    networks:
+      proxy:
+        aliases:
+          - ecz-thumbnails
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).status == 204"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  thumbnails:
+networks:
+  proxy:
+    external: true
+    name: ${ECZ_CADDY_NETWORK:?Specify the existing reverse proxy network}

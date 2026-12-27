@@ -1,5 +1,6 @@
 """Без сети и БД: безопасные проверки парсинга, событий и транзакционной логики."""
 import unittest
+from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -179,6 +180,7 @@ class StockDbServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_26_second_snapshot_creates_event(self):
         state = StockSyncState(id=1, completed_runs=1, last_item_count=1)
+        state.last_completed_at = datetime.now(timezone.utc)
         old = Mock(moysklad_id=ID1, free_on_hand=Decimal("0"))
         session = Mock()
         session.get = AsyncMock(return_value=state)

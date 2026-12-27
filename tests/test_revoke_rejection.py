@@ -16,7 +16,7 @@ from unittest.mock import patch
 from sqlalchemy import func, select
 
 from app.db.database import async_session_factory, engine
-from tests.db_safety import assert_test_database
+from tests.db_safety import assert_test_database, database_test
 from app.models.client import Client
 from app.models.registration_decision import RegistrationDecision
 from app.repositories.registration_decision import create_registration_decision
@@ -27,6 +27,7 @@ TEST_ADMIN_ID = 111222333
 REASON = "Отмена тестового отказа после дополнительной проверки"
 
 
+@database_test
 class RevokeRejectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # Fail closed BEFORE opening a session or issuing SQL.

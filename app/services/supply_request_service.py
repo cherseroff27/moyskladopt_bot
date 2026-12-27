@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.trading_points import WAREHOUSE_NAMES as WAREHOUSES
 from app.models.client import Client
 from app.models.stock import StockItem
 from app.models.supply_request import SupplyRequest, SupplyRequestHistory
@@ -33,7 +34,6 @@ TRANSITIONS = {
     "ordered": frozenset({"fulfilled", "declined"}),
     "fulfilled": frozenset(), "declined": frozenset(), "cancelled": frozenset(),
 }
-WAREHOUSES = {"main": "Основной склад", "sample": "Образцовый 2 ФЕНИКС"}
 _QUANTITY_RE = re.compile(r"^([0-9]{1,7}(?:[.,][0-9]{1,3})?)\s+([a-zA-Zа-яА-ЯёЁ][a-zA-Zа-яА-ЯёЁ0-9.\- /]{0,30})$", re.UNICODE)
 
 

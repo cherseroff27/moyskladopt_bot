@@ -18,7 +18,7 @@ from app.models.stock_warehouse import (
     RESTOCK_EVENT, WarehouseStockEvent, WarehouseStockItem, WarehouseStockSyncState,
 )
 from app.services import stock_notification_service as service
-from tests.db_safety import assert_test_database
+from tests.db_safety import assert_test_database, database_test
 
 NOW = datetime(2026, 11, 2, 8, 30, tzinfo=timezone.utc)
 
@@ -166,6 +166,7 @@ class PayloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await service.delivery_payload(fake_session(), 99, "t", now=NOW))
 
 
+@database_test
 class WarehouseFreshnessTests(unittest.IsolatedAsyncioTestCase):
     async def test_payload_checks_current_snapshot_for_the_event_warehouse(self):
         assert_test_database(engine)

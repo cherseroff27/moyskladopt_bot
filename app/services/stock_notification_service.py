@@ -66,7 +66,7 @@ def format_stock_message(item: Delivery) -> str:
         details = item.low_stock
         unit = details.unit or "ед. учёта"
         label = "🧪 ТЕСТ ЕЦЗ · имитация снижения остатка\n\n" if details.demo else ""
-        warehouse = "Образцовый 2 ФЕНИКС" if item.warehouse_code == "sample" else WAREHOUSE_NAMES[item.warehouse_code]
+        warehouse = WAREHOUSE_NAMES[item.warehouse_code]
         return (
             f"{label}⚠️ Остаток товара заметно снизился\n\n{item.product_name}\n📍 {warehouse}\n"
             f"Было: {format_quantity(details.before)} {unit}\n"
@@ -87,9 +87,9 @@ def format_stock_message(item: Delivery) -> str:
 
 def format_arrival_message(product_name: str, arrival: ArrivalDetails) -> str:
     if arrival.kind == "supply":
-        heading, document = "📦 Поступление на Основной склад", "Приёмка"
+        heading, document = f"📦 Поступление: {WAREHOUSE_NAMES['main']}", "Приёмка"
     else:
-        heading, document = "📦 Пополнение склада «Образцовый 2 ФЕНИКС»", "Перемещение с Основного склада"
+        heading, document = f"📦 Пополнение: {WAREHOUSE_NAMES['sample']}", f"Перемещение из точки «{WAREHOUSE_NAMES['main']}»"
     unit = arrival.unit or "ед. учёта"
     return (
         f"{heading}\n\n{product_name}\n"
@@ -387,7 +387,7 @@ async def deliver_low_stock(
         ):
             await mark_delivery(session, notification_id, token, "skipped", error="Клиент или событие больше не актуальны")
             return "skipped"
-        stock = await low_stock_details(session, client.id, event, policy, now)
+        stock = await low_stock_details(session, client.id, event, policy, now, min_event_id=min_event_id)
         product = await session.get(StockItem, event.moysklad_id)
         if stock is None or product is None:
             await mark_delivery(session, notification_id, token, "skipped",
@@ -473,7 +473,7 @@ async def deliver_personal(
             await mark_delivery(session, notification_id, token, "skipped",
                                 error="Нет свежего остатка или товар больше не в подборке")
             return "skipped"
-        warehouse = "Образцовый 2 ФЕНИКС" if event.warehouse_code == "sample" else WAREHOUSE_NAMES[event.warehouse_code]
+        warehouse = WAREHOUSE_NAMES[event.warehouse_code]
         message = (
             f"⭐ Снова в наличии для вашего бизнеса\n\n{match.product.name}\n"
             f"📍 {warehouse}\n"

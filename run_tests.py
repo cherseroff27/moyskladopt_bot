@@ -13,12 +13,39 @@ import sys
 import unittest
 from pathlib import Path
 
+from tests.network_safety import network_boundary
+
 PROJECT_ROOT = Path(__file__).resolve().parent
+
+
+def iter_cases(suite):
+    for case in suite:
+        if isinstance(case, unittest.TestSuite):
+            yield from iter_cases(case)
+        else:
+            yield case
+
+
+def select_suite(suite, *, unit_only=False):
+    return unittest.TestSuite(
+        case for case in iter_cases(suite)
+        if not unit_only or not getattr(case, "requires_database", False)
+    )
+
+
+def run_suite(suite, *, verbose=False, show_output=False):
+    # unittest сохраняет stdout/stderr успешных тестов и выводит их при сбое.
+    # Логирование приложения не отключаем: проверка ошибок остаётся полноценной.
+    return unittest.TextTestRunner(
+        verbosity=2 if verbose else 1, buffer=not show_output,
+    ).run(suite)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Безопасный запуск тестов бота")
     parser.add_argument("-v", "--verbose", action="store_true", help="Подробный вывод")
+    parser.add_argument("--unit", action="store_true", help="Только тесты без PostgreSQL и сети")
+    parser.add_argument("--show-output", action="store_true", help="Показывать вывод успешных тестов для отладки")
     args = parser.parse_args()
 
     # Важно: выполняем ДО первого импорта app.core.config / app.db.database.
@@ -29,6 +56,25 @@ def main() -> int:
     # Переменная окружения для процесса Python имеет приоритет над .env.
     from tests.db_safety import TEST_DB_NAME, assert_test_database
     os.environ["DB_NAME"] = TEST_DB_NAME
+
+    if args.unit:
+        # Unit-проверки воспроизводятся без заполненного .env. Секреты им не нужны.
+        os.environ.update(
+            DB_HOST="localhost", DB_PORT="55432", DB_USER="bot_unit",
+            DB_PASSWORD="unit-only", BOT_TOKEN="", MOYSKLAD_TOKEN="",
+            ADMIN_TELEGRAM_IDS="",
+        )
+
+        # Блокировка действует и во время discovery, до первого импорта тестов.
+        with network_boundary():
+            suite = unittest.defaultTestLoader.discover(
+                start_dir=str(PROJECT_ROOT / "tests"), pattern="test_*.py",
+                top_level_dir=str(PROJECT_ROOT),
+            )
+            suite = select_suite(suite, unit_only=True)
+            print(f"[UNIT] {suite.countTestCases()} тестов; сеть заблокирована", flush=True)
+            result = run_suite(suite, verbose=args.verbose, show_output=args.show_output)
+        return 0 if result.wasSuccessful() else 1
 
     from app.core.config import settings
     from app.db.database import engine
@@ -47,19 +93,12 @@ def main() -> int:
                     raise RuntimeError(
                         f"Сервер подтвердил неверную БД: {actual!r}"
                     )
-                # Таблицы созданы Alembic, а не копированием рабочих данных.
-                missing = []
-                for table_name in ("clients", "registration_decisions", "alembic_version"):
-                    name = await connection.scalar(
-                        text("SELECT to_regclass(:table_name)"),
-                        {"table_name": f"public.{table_name}"},
-                    )
-                    if name is None:
-                        missing.append(table_name)
-                if missing:
+                from app.db.schema_audit import inspect_schema
+                report = await connection.run_sync(inspect_schema)
+                if not report["ok"]:
                     raise RuntimeError(
-                        "В тестовой базе отсутствуют таблицы: " + ", ".join(missing)
-                        + ". Примените Alembic к тестовой БД."
+                        "Тестовая схема не соответствует Alembic head и моделям. "
+                        "Выполните python run_schema_audit.py, затем контролируемую миграцию."
                     )
         finally:
             await engine.dispose()
@@ -71,12 +110,13 @@ def main() -> int:
         return 2
 
     print(f"[TEST] Подключение проверено: {TEST_DB_NAME}", flush=True)
-    suite = unittest.defaultTestLoader.discover(
-        start_dir=str(PROJECT_ROOT / "tests"),
-        pattern="test_*.py",
-        top_level_dir=str(PROJECT_ROOT),
-    )
-    result = unittest.TextTestRunner(verbosity=2 if args.verbose else 1).run(suite)
+    with network_boundary(database=True):
+        suite = unittest.defaultTestLoader.discover(
+            start_dir=str(PROJECT_ROOT / "tests"),
+            pattern="test_*.py",
+            top_level_dir=str(PROJECT_ROOT),
+        )
+        result = run_suite(suite, verbose=args.verbose, show_output=args.show_output)
     return 0 if result.wasSuccessful() else 1
 
 

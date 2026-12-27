@@ -13,11 +13,12 @@ import unittest
 from sqlalchemy import func, select
 
 from app.db.database import async_session_factory, engine
-from tests.db_safety import assert_test_database
+from tests.db_safety import assert_test_database, database_test
 from app.models.client import Client
 from app.services.client_service import start_registration
 
 
+@database_test
 class RegistrationServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # Fail closed BEFORE opening a session or issuing SQL.

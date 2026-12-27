@@ -76,8 +76,8 @@ class ClientUIPureTests(unittest.TestCase):
         self.assertEqual(ui._safe("Сыр <Острый> & мёд"), "Сыр &lt;Острый&gt; &amp; мёд")
 
     def test_two_correct_warehouses(self):
-        self.assertEqual(ui.DISPLAY_WAREHOUSE_NAMES["sample"], "Образцовый 2 ФЕНИКС")
-        self.assertEqual(ui.DISPLAY_WAREHOUSE_NAMES["main"], "Основной склад")
+        self.assertEqual(ui.DISPLAY_WAREHOUSE_NAMES["sample"], "Образцовый рынок")
+        self.assertEqual(ui.DISPLAY_WAREHOUSE_NAMES["main"], "8 Марта, 8")
 
     def test_fresh_states(self):
         t = datetime(2026, 11, 11, 7, 0, tzinfo=timezone.utc)
@@ -106,6 +106,37 @@ class ClientUIPureTests(unittest.TestCase):
 
 
 class ClientUIAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sent_inline_prompt_searches_query_without_own_bot_name(self):
+        message = SimpleNamespace(
+            text="@socPublicUpdatebot Моцарелла",
+            bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="socPublicUpdatebot"))),
+        )
+        self.assertEqual(await ui.normalize_message_search(message), "Моцарелла")
+        message.text = "@anotherbot Моцарелла"
+        self.assertEqual(await ui.normalize_message_search(message), "@anotherbot Моцарелла")
+
+    async def test_search_handlers_accept_accidentally_sent_inline_prompt(self):
+        message = SimpleNamespace(
+            text="@socPublicUpdatebot Моцарелла", from_user=SimpleNamespace(id=1),
+            bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="socPublicUpdatebot"))),
+        )
+        state = SimpleNamespace()
+        for handler in (ui.enter_search_query, ui.friendly_fallback):
+            with self.subTest(handler=handler.__name__), \
+                    patch.object(ui, "_private_message", return_value=True), \
+                    patch.object(ui, "_show_search", AsyncMock()) as search:
+                await handler(message, state)
+            search.assert_awaited_once_with(message, state, "Моцарелла", 1)
+
+    async def test_selected_inline_card_is_not_searched_as_text(self):
+        message = SimpleNamespace(text="📦 Моцарелла\n8 Марта, 8: 148 кг",
+                                  via_bot=SimpleNamespace(id=42))
+        with patch.object(ui, "_private_message", return_value=True), \
+                patch.object(ui, "_show_search", AsyncMock()) as search:
+            await ui.friendly_fallback(message, SimpleNamespace())
+            await ui.enter_search_query(message, SimpleNamespace())
+        search.assert_not_awaited()
+
     async def test_platform_menu_and_old_button_open_expected_links(self):
         for text, expected in (
             (kb.BTN_APP_ANDROID, [ANDROID_APP_URL]),

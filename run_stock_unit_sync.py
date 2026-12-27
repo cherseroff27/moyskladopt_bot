@@ -6,25 +6,28 @@ python run_stock_unit_sync.py --apply  # записать единицы в ло
 import argparse
 import asyncio
 import os
-os.environ["DB_NAME"] = "moyskladopt_bot_test_db"
+
+from app.db.safety import TEST_DB_NAME, assert_test_database
+
+os.environ["DB_NAME"] = TEST_DB_NAME
 
 from sqlalchemy import text
-from app.core.config import settings
 from app.db.database import async_session_factory, engine
 from app.integrations.moysklad.client import close_moysklad_http_client
 from app.services.stock_units_service import fetch_unit_labels, sync_unit_labels
 
 
 async def main(apply: bool) -> None:
-    if settings.DB_NAME != "moyskladopt_bot_test_db":
-        raise RuntimeError("Доступна только тестовая БД")
-    print("[UNITS] МойСклад: только GET; база: moyskladopt_bot_test_db")
     try:
+        assert_test_database(engine)
+        print(f"[UNITS] МойСклад: только GET; база: {TEST_DB_NAME}")
         async with engine.connect() as conn:
             name = await conn.scalar(text("SELECT current_database()"))
+            if name != TEST_DB_NAME:
+                raise RuntimeError(f"Сервер подтвердил другую БД: {name!r}")
             exists = await conn.scalar(text("SELECT to_regclass('public.stock_product_units')"))
-        if name != "moyskladopt_bot_test_db" or exists is None:
-            raise RuntimeError("Сначала выполните python apply_product_units.py --apply")
+        if exists is None:
+            raise RuntimeError("Сначала проверьте схему: python run_schema_audit.py. Для обновления используйте run_schema_migrations.py с --apply и --backup.")
         scan = await fetch_unit_labels()
         print(f"[UNITS] Прочитано товарных карточек: {scan.scanned}; единиц в справочнике: {scan.uoms}")
         async with async_session_factory() as session:

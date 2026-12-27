@@ -17,7 +17,7 @@ async def run(args: argparse.Namespace) -> None:
     from app.integrations.moysklad.stock import fetch_full_stock
     from app.integrations.moysklad.stock_arrivals import fetch_stock_arrivals
     from app.integrations.moysklad.stock_warehouse import (
-        EXPECTED_STORE_NAMES, fetch_stores, fetch_warehouse_quantities, validate_store_mapping,
+        EXPECTED_STORE_NAMES, fetch_stores, fetch_balanced_warehouse_snapshot, validate_store_mapping,
     )
     from app.services.purchase_history_service import MSK
 
@@ -31,9 +31,10 @@ async def run(args: argparse.Namespace) -> None:
         available = {}
         catalog = {}
         if args.with_stock and documents:
-            catalog = {row.moysklad_id: row.name for row in await fetch_full_stock()}
+            full, quantities, _ = await fetch_balanced_warehouse_snapshot(mapping, await fetch_full_stock())
+            catalog = {row.moysklad_id: row.name for row in full}
             available = {(row.moysklad_id, row.warehouse_code): row.free_on_hand
-                         for row in await fetch_warehouse_quantities(mapping, catalog_ids=set(catalog))}
+                         for row in quantities}
         for kind, label, code in (("supply", "Приёмка", "main"), ("move", "Перемещение", "sample")):
             group = [doc for doc in documents if doc.kind == kind]
             print(f"[ARRIVALS] {label} · {EXPECTED_STORE_NAMES[code]} · документов: {len(group)}")

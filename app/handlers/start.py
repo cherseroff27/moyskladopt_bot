@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
+from aiogram.filters.command import CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
@@ -13,6 +14,7 @@ from app.states.registration import RegistrationStates
 from app.handlers.registration import name_keyboard
 from app.ui.client import main_keyboard
 from app.core.security import is_admin
+from app.services.stock_subscription_service import parse_stock_id
 
 router = Router()
 
@@ -56,7 +58,7 @@ def _status_text(client) -> str:
 
 
 @router.message(CommandStart())
-async def command_start(message: Message, state: FSMContext) -> None:
+async def command_start(message: Message, state: FSMContext, command: CommandObject | None = None) -> None:
     user = message.from_user
     if user is None:
         return
@@ -79,6 +81,23 @@ async def command_start(message: Message, state: FSMContext) -> None:
         markup = _awaiting_keyboard()
     elif status == "rejected":
         markup = ReplyKeyboardRemove()
+    if status == "active" and command and command.args and command.args.startswith("item_"):
+        try:
+            item_id = parse_stock_id(command.args[5:])
+        except ValueError:
+            pass
+        else:
+            from app.handlers.client_ui import render_item_card
+            from app.services.product_card_service import load_product_card
+            from app.ui.product_card import send_product_card
+            try:
+                card = await load_product_card(user.id, item_id, detailed_stock=True)
+            except ValueError:
+                pass
+            else:
+                text, buttons = render_item_card(card, from_alert=True)
+                await send_product_card(message.bot, user.id, text, buttons, card.image, item_id=item_id)
+                return
     await message.answer(_status_text(client), reply_markup=markup)
 
 
@@ -105,6 +124,19 @@ async def command_status(message: Message, state: FSMContext) -> None:
         await message.answer(_status_text(client), reply_markup=_awaiting_keyboard())
     else:
         await message.answer(_status_text(client))
+
+
+@router.message(Command("media_id"))
+async def media_channel_id(message: Message) -> None:
+    """Администратор узнаёт ID приватного канала по пересланной записи."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    origin = getattr(getattr(message, "reply_to_message", None), "forward_origin", None)
+    chat = getattr(origin, "chat", None)
+    if getattr(chat, "type", None) == "channel" and str(chat.id).startswith("-100"):
+        await message.answer(f"TELEGRAM_MEDIA_CHAT_ID={chat.id}")
+    else:
+        await message.answer("Перешлите запись из приватного канала сюда и ответьте на неё командой /media_id.")
 
 
 @router.callback_query(F.data == "registration:status")

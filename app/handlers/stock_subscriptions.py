@@ -75,12 +75,12 @@ async def command_find(message: Message):
         sample = format_quantity(values.get((item.moysklad_id, "sample"), 0))
         lines.append(
             f"{i}. {_short_name(item.name, 115)}\n"
-            f"   🏬 Основной: {main} ед. учёта\n"
-            f"   📍 Образцовый: {sample} ед. учёта"
+            f"   🏬 {WAREHOUSE_NAMES['main']}: {main} ед. учёта\n"
+            f"   📍 {WAREHOUSE_NAMES['sample']}: {sample} ед. учёта"
         )
         buttons.append([
-            InlineKeyboardButton(text=f"🔔 Основной · {i}", callback_data=_cb_data("sub:add", "main", item.moysklad_id)),
-            InlineKeyboardButton(text=f"🔔 Образцовый · {i}", callback_data=_cb_data("sub:add", "sample", item.moysklad_id)),
+            InlineKeyboardButton(text=f"🔔 {WAREHOUSE_NAMES['main']} · {i}", callback_data=_cb_data("sub:add", "main", item.moysklad_id)),
+            InlineKeyboardButton(text=f"🔔 {WAREHOUSE_NAMES['sample']} · {i}", callback_data=_cb_data("sub:add", "sample", item.moysklad_id)),
         ])
     lines.append("\nПодпишитесь на нужный склад. Уведомления придут при появлении товара именно в этой точке.")
     await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))

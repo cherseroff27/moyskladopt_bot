@@ -1,3 +1,8 @@
+# Local distribution and audit artifacts
+/*.zip
+/cloudflared.exe
+/Аудит/
+/SOURCE_MANIFEST.json
 
 # ==========================================
 # Python: кэш и временные файлы
@@ -73,3 +78,10 @@ docker-compose.override.yml
 *.backup
 .env.warehouses
 .env.notifications
+
+# Source distributions and local migration artifacts
+dist/
+backups/
+reports/
+runtime/
+*.partial
