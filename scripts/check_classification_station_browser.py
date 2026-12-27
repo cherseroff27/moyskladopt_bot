@@ -39,6 +39,24 @@ def mock(route):
         f=web/path[1:];return route.fulfill(status=200,content_type='text/css' if f.suffix=='.css' else 'text/javascript',body=f.read_bytes())
     else:return route.fulfill(status=404,body='')
     route.fulfill(status=200,content_type='application/json',body=json.dumps(data,ensure_ascii=False))
+def check_queue_layout(page, *, full_row=False, batch=False):
+    geometry=page.locator('#queue').evaluate('''queue => {
+        const panel=queue.closest('.up-next'),workbench=panel.closest('.classification-workbench');
+        const q=queue.getBoundingClientRect(),p=panel.getBoundingClientRect(),w=workbench.getBoundingClientRect();
+        const boxes=[...queue.querySelectorAll('.card')].map(card=>card.getBoundingClientRect());
+        const tops=[...new Set(boxes.map(box=>Math.round(box.top)))];
+        return {count:boxes.length,rows:tops.length,panelWidth:p.width,workbenchWidth:w.width,
+                overflow:queue.scrollWidth>queue.clientWidth+1,
+                inside:boxes.every(box=>box.left>=q.left-1&&box.right<=q.right+1)};
+    }''')
+    assert geometry['count']==12,geometry
+    assert not geometry['overflow'] and geometry['inside'],geometry
+    if batch:
+        assert geometry['panelWidth']<geometry['workbenchWidth']*.75,geometry
+    else:
+        assert abs(geometry['panelWidth']-geometry['workbenchWidth'])<=2,geometry
+        assert geometry['rows']==1 if full_row else geometry['rows']>1,geometry
+
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get('ECZ_CHROMIUM_PATH') or None,args=['--no-sandbox','--disable-dev-shm-usage'])
     page=browser.new_page(viewport={'width':1800,'height':920},color_scheme='dark')
@@ -49,6 +67,7 @@ with sync_playwright() as pw:
     page.goto('http://station.test/classification')
     page.locator('#baskets .basket').last.wait_for()
     page.wait_for_timeout(800)
+    check_queue_layout(page,full_row=True)
     screenshot(page, 'ecz_station_dark.png')
     page.locator('#search').focus()
     page.keyboard.press('1')
@@ -57,6 +76,7 @@ with sync_playwright() as pw:
     page.wait_for_timeout(600)
     page.wait_for_function("document.querySelector('#classification-section').getAttribute('aria-busy')==='false'")
     page.locator('#class-focus').click()
+    check_queue_layout(page,full_row=True)
     page.keyboard.press('1');page.keyboard.press('2')
     assert page.locator('#single-count').inner_text()=='Выбрано: 2'
     assert page.locator('#baskets .crate-load:visible').count()==2
@@ -74,6 +94,7 @@ with sync_playwright() as pw:
     page.wait_for_function("document.querySelector('#classification-section').getAttribute('aria-busy')==='false'")
     page.keyboard.press('g')
     page.locator('#batch-panel').wait_for()
+    check_queue_layout(page,batch=True)
     page.locator('#queue .card').nth(0).click()
     page.locator('#queue .card').nth(2).click(modifiers=['Shift'])
     page.keyboard.press('1')
@@ -90,9 +111,13 @@ with sync_playwright() as pw:
     page.locator('#theme-toggle').click()
     page.wait_for_timeout(500)
     screenshot(page, 'ecz_station_light.png')
+    for width in (1366,1024,768):
+        page.set_viewport_size({'width':width,'height':844})
+        check_queue_layout(page)
     page.set_viewport_size({'width':390,'height':844})
     page.wait_for_timeout(400)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1'), page.evaluate('document.documentElement.scrollWidth')
+    check_queue_layout(page)
     screenshot(page, 'ecz_station_mobile.png')
     assert page.locator('.actions').evaluate("e => getComputedStyle(e).position")=='fixed'
     page.emulate_media(reduced_motion='reduce')
@@ -100,5 +125,5 @@ with sync_playwright() as pw:
     assert page.locator('#class-effects').is_disabled()
     assert page.locator('html').get_attribute('data-reduce-motion')=='true'
     assert not errors,errors
-    print('Browser: keyboard, actual GSAP/DOM, 12 crates, batch Ctrl+Enter, dark/light, mobile viewport, no horizontal overflow, no JS errors.')
+    print('Browser: keyboard, actual GSAP/DOM, 12 crates, batch Ctrl+Enter, dark/light, full-width queue on desktop, wrapping on tablet/phone, no horizontal overflow, no JS errors.')
     browser.close()

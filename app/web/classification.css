@@ -85,12 +85,12 @@ main:has(.classification-layout){max-width:1800px;padding-top:12px;}
 #message:empty,#batch-message:empty {display:none;}
 .classification .error {color:var(--danger);border-left:3px solid var(--danger);}
 .classification .ok {color:var(--good);border-left:3px solid var(--good);}
-.classification-workbench {display:grid;grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr);grid-template-rows:auto 1fr;gap:13px;align-items:start;min-width:0;}
+.classification-workbench {display:grid;grid-template-columns:minmax(0,.88fr) minmax(0,1.12fr);grid-template-rows:auto auto;gap:13px;align-items:start;min-width:0;}
 .classification-workspace {display:contents;}
 .classification .active-area,.classification .basket-area,.classification .up-next,.classification .batch-panel {background:var(--station-paper);color:var(--station-text);border:1px solid var(--line-border);border-radius:11px;padding:12px;box-shadow:var(--station-shadow);min-width:0;}
 .classification .active-area {grid-column:1;grid-row:1;}
-.classification .basket-area {grid-column:2;grid-row:1/span 2;}
-.classification .up-next {grid-column:1;grid-row:2;}
+.classification .basket-area {grid-column:2;grid-row:1;}
+.classification .up-next {grid-column:1/-1;grid-row:2;}
 .classification-workbench.batch-mode {grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto;}
 .classification-workbench.batch-mode .up-next {grid-column:1;grid-row:1;}
 .classification-workbench.batch-mode .batch-panel {grid-column:2;grid-row:1;scroll-margin-top:95px;position:sticky;top:95px;}
@@ -170,8 +170,11 @@ main:has(.classification-layout){max-width:1800px;padding-top:12px;}
 .basket.drag-over .crate-mouth {border-color:var(--crate);box-shadow:0 0 14px var(--crate);}
 .basket:active:not(:disabled) {transform:none;}
 .basket:disabled {opacity:.55;}
-.cards {display:flex;flex-flow:row nowrap;overflow-x:auto;gap:8px;padding:9px 7px 10px;margin-top:7px;background:repeating-linear-gradient(90deg,transparent 0 28px,#0002 28px 30px),var(--line-bg);border-radius:7px;border:1px solid var(--line-border);scrollbar-width:thin;scrollbar-color:#81988c transparent;}
-.classification .card {position:relative;flex:0 0 126px;width:126px;min-width:0;min-height:136px;display:flex;align-items:flex-start;flex-direction:column;gap:4px;background:var(--station-paper);color:var(--station-text);border:1px solid var(--line-border);box-shadow:0 3px 0 #0002;border-radius:7px;text-align:left;padding:6px;overflow:hidden;transform:none;}
+.cards {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(126px,100%),1fr));gap:8px;padding:9px 7px 10px;margin-top:7px;background:repeating-linear-gradient(90deg,transparent 0 28px,#0002 28px 30px),var(--line-bg);border-radius:7px;border:1px solid var(--line-border);}
+/* The single-item queue uses the entire workbench, up to 12 items per row. */
+.classification .cards:not(.batch-selection) {grid-template-columns:repeat(auto-fill,minmax(min(100%,max(120px,calc((100% - 88px)/12))),1fr));}
+.cards > p {grid-column:1/-1;min-width:0;}
+.classification .card {position:relative;width:100%;min-width:0;min-height:136px;display:flex;align-items:flex-start;flex-direction:column;gap:4px;background:var(--station-paper);color:var(--station-text);border:1px solid var(--line-border);box-shadow:0 3px 0 #0002;border-radius:7px;text-align:left;padding:6px;overflow:hidden;transform:none;}
 .classification .card img,.classification .card .placeholder {width:100%;height:68px;object-fit:contain;background:#fff;border-radius:5px;}
 .classification .card strong {font-size:.73rem;line-height:1.21;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:100%;overflow-wrap:anywhere;}
 .classification .card .queue-state {margin-top:auto;}
