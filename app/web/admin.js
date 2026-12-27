@@ -29,6 +29,7 @@ function applyTheme(theme) {
   $('theme-toggle').setAttribute('aria-pressed', String(dark));
   $('theme-toggle').setAttribute('aria-label', dark ? 'Включить светлую тему' : 'Включить тёмную тему');
   $('theme-icon').textContent = dark ? '☀' : '☾';
+  window.EVisual?.iconInto($('theme-icon'),dark?'Sun':'Moon');
   $('theme-label').textContent = dark ? 'Светлая тема' : 'Тёмная тема';
 }
 let initialTheme = 'light';
@@ -200,6 +201,7 @@ function showAccount(profile) {
   $('login').hidden = true;
   $('account').hidden = false;
   $('workspace').hidden = false;
+  window.EVisual?.reveal(document.getElementById(supply?'supply-section':registration?'registration-section':system?'system-section':classification?'classification-section':'overview'));
   if (admin && !supply && !registration && !classification && !system) startOverview();
   else stopOverview();
 }
@@ -210,6 +212,7 @@ function showLogin(message) {
   $('login').hidden = false;
   $('account').hidden = true;
   $('workspace').hidden = true;
+  window.EVisual?.reveal($('login'));
 }
 
 async function signIn(url, data) {

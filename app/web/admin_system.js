@@ -21,7 +21,7 @@ window.ESystem = (() => {
     downloaded: 'Обновлено записей фото', empty: 'Товаров без фото (за цикл)', unchanged: 'Без изменений',
     uploaded: 'Загружено в Telegram', published: 'Миниатюр опубликовано', errors: 'Ошибок всего',
     publish_errors: 'Ошибок публикации'};
-  let timer = null, active = false, inFlight = false, controller = null;
+  let timer = null, active = false, inFlight = false, controller = null, presented = false;
   function node(tag, value, css) {
     const el = document.createElement(tag);
     if (css) el.className = css;
@@ -32,7 +32,15 @@ window.ESystem = (() => {
     const el = node('article', undefined, 'system-card');
     const head = node('div', undefined, 'system-card-head');
     const state = Object.hasOwn(labels, status) ? status : 'unknown';
-    head.append(node('h3', name), node('span', labels[state], 'system-pill ' + state));
+    el.dataset.health=state;
+    const title=node('h3'), badge=node('span',undefined,'system-card-icon');
+    const icons={'PostgreSQL':'Database','Управляющий процесс':'Server','Telegram-бот':'Bot',
+      'Остатки и уведомления':'Warehouse','Фото товаров':'Image','Веб-кабинет':'PanelTop',
+      'Очередь доставки':'Bell','8 Марта, 8':'Warehouse','Образцовый рынок':'Warehouse'};
+    const glyph=window.EVisual?.icon(icons[name]||'Activity');
+    if(glyph) {badge.setAttribute('aria-hidden','true');badge.append(glyph);title.append(badge);}
+    title.append(document.createTextNode(name));
+    head.append(title, node('span', labels[state], 'system-pill ' + state));
     el.append(head);
     for (const line of lines) el.append(node('p', line));
     return el;
@@ -111,6 +119,12 @@ window.ESystem = (() => {
       catalog.append(links);
     } else catalog.append(node('p', 'Нет данных каталога и заявок.', 'muted'));
     byId('system-content').hidden = false;
+    if(!presented) {
+      presented=true;
+      window.EVisual?.listEntrance(byId('system-summary'));
+      window.EVisual?.listEntrance(byId('system-warehouses'));
+      window.EVisual?.listEntrance(byId('system-services'));
+    }
     byId('system-message').textContent = 'Проверено: ' + date(data.checked_at) + ' · автообновление каждые 30 с';
   }
   async function refresh() {

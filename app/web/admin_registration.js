@@ -60,6 +60,7 @@ window.ERegistration = (() => {
         row.append(button); area.append(row);
       }
       if (!data.items.length) area.append(element('p','Ничего не найдено.','muted'));
+      if (data.items.length) window.EVisual?.listEntrance(area);
       pager(); message('reg-message','');
     } catch (error) {
       if (seq === generation) {

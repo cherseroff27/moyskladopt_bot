@@ -64,6 +64,7 @@ window.ESupply = (() => {
       area.append(row);
     }
     if (!items.length) area.append(element('p', 'Ничего не найдено.', 'muted'));
+    if (items.length) window.EVisual?.listEntrance(area);
   }
   function pager() {
     $('supply-page').textContent = 'Страница ' + page;

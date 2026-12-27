@@ -8,12 +8,16 @@ window.EClassification = (() => {
     started: false, busy: false, writing: false,
     batch: false, batchItems: new Map(), batchCodes: new Set(), anchor: null,
   };
-  let searchTimer, marquee = null, suppressClick = false;
+  let searchTimer, marquee = null, suppressClick = false, groupDragging = false;
   const BATCH_LIMIT = 100;
   const labels = {new:'Новый', classified:'Размечен', none:'Без категории', deferred:'Отложен'};
-  const icons = {restaurant:'🍽️', cafe:'☕', coffee_shop:'🥤', fastfood:'🍔',
-    confectionery_production:'🏭', confectioners:'🧁', bakery:'🥖', grocery:'🛒',
-    production:'🏭', pizzeria:'🍕', supermarket:'🏬', sushi_asian:'🍣'};
+  const icons = {restaurant:'Utensils', cafe:'Coffee', coffee_shop:'CupSoda', fastfood:'Sandwich',
+    confectionery_production:'Factory', confectioners:'CakeSlice', bakery:'Croissant', grocery:'ShoppingBasket',
+    production:'Factory', pizzeria:'Pizza', supermarket:'ShoppingCart', sushi_asian:'Fish'};
+  // All effects are optional decoration: a missing library cannot prevent a write or change a decision.
+  function visual(method,...args) {
+    try { return window.EVisual?.[method]?.(...args); } catch { return undefined; }
+  }
   const number = new Intl.NumberFormat('ru-RU');
   const date = new Intl.DateTimeFormat('ru-RU', {timeZone:'Europe/Moscow', dateStyle:'short', timeStyle:'short'});
   function node(tag, text, className) {
@@ -41,7 +45,12 @@ window.EClassification = (() => {
     const image = document.createElement('img');
     image.src = '/api/items/' + encodeURIComponent(id) + '/photo';
     image.alt = ''; image.loading = large ? 'eager' : 'lazy'; image.draggable = false;
-    image.onerror = () => image.replaceWith(node('div','Фото нет','placeholder'));
+    image.onerror = () => {
+      const placeholder=node('div',undefined,'placeholder');
+      const glyph=visual('icon','ImageOff'); if(glyph) placeholder.append(glyph);
+      placeholder.append(node('span','Фото нет'));
+      image.replaceWith(placeholder);
+    };
     return image;
   }
   function dirty() {
@@ -55,7 +64,7 @@ window.EClassification = (() => {
     return !dirty() || window.confirm('Корзины и заметка не сохранены. Перейти без сохранения?');
   }
   function clearSingle() { state.current = null; state.selected.clear(); }
-  function clearBatch() { state.batchItems.clear(); state.batchCodes.clear(); state.anchor = null; }
+  function clearBatch() { state.batchItems.clear(); state.batchCodes.clear(); state.anchor = null; groupDragging=false; }
   function discard() { clearSingle(); clearBatch(); }
   function controls() {
     const root = $('classification-section'), busy = state.busy, hasItem = Boolean(state.current);
@@ -68,6 +77,8 @@ window.EClassification = (() => {
     $('class-batch-mode').disabled = busy;
     $('reset-all').disabled = busy || state.batch;
     const count = state.batchItems.size;
+    $('batch-drag').draggable=state.batch && !busy && count>0;
+    $('batch-drag').setAttribute('aria-disabled',String(!$('batch-drag').draggable));
     for (const control of root.querySelectorAll('#batch-baskets button,#batch-selected-list button')) control.disabled = busy;
     $('batch-size').disabled=busy;
     $('batch-page-all').disabled = busy || !state.rows.length || state.rows.every(row=>state.batchItems.has(row.item_id));
@@ -83,22 +94,42 @@ window.EClassification = (() => {
     try { await task(); } catch(error) { message(error.message, true); }
     finally { state.writing = false; state.busy = false; controls(); }
   }
+  function basketButton(business, single) {
+    const button=node('button','','basket');
+    button.type='button'; button.dataset.code=business.code;
+    const badge=node('span',undefined,'basket-icon'), glyph=visual('icon',icons[business.code]||'Package');
+    badge.setAttribute('aria-hidden','true');
+    if(glyph) badge.append(glyph); else badge.textContent='▣';
+    const label=node('span',undefined,'basket-label');
+    label.append(node('strong',business.name));
+    if(single) label.append(node('small','Нажмите или перетащите'));
+    const check=node('span',undefined,'basket-check'), tick=visual('icon','Check');
+    check.setAttribute('aria-hidden','true');
+    if(tick) check.append(tick); else check.textContent='✓';
+    button.append(badge,label,check);
+    return button;
+  }
+  function updateSingleBaskets() {
+    $('single-count').textContent='Выбрано: '+state.selected.size;
+    for(const button of $('baskets').querySelectorAll('button')) {
+      const chosen=state.selected.has(button.dataset.code);
+      button.classList.toggle('selected',chosen);
+      button.setAttribute('aria-pressed',String(chosen));
+      button.querySelector('small').textContent=chosen?'Выбрано · не сохранено':'Нажмите или перетащите';
+      // A loaded assignment is not a new unsaved selection.
+      if(chosen && state.current?.business_codes.includes(button.dataset.code)) button.querySelector('small').textContent='Товар в корзине';
+    }
+    controls();
+  }
   function renderBaskets() {
     const area = $('baskets'); area.replaceChildren();
     for (const business of state.businesses.filter(row => row.assignable)) {
-      const selected = state.selected.has(business.code);
-      const button = node('button','','basket' + (selected ? ' selected' : ''));
-      button.type = 'button'; button.dataset.code = business.code;
-      button.setAttribute('aria-pressed',String(selected));
-      button.append(node('span',icons[business.code] || '📦'));
-      const label = node('span',''); label.append(node('strong',business.name),
-        node('small',selected ? 'Товар в корзине' : 'Нажмите или перетащите'));
-      button.append(label);
+      const button=basketButton(business,true);
       button.addEventListener('click', () => {
         if (!state.current || state.busy) return;
-        if (state.selected.has(business.code)) state.selected.delete(business.code);
-        else state.selected.add(business.code);
-        renderBaskets(); controls();
+        const chosen=!state.selected.has(business.code);
+        if(chosen) state.selected.add(business.code); else state.selected.delete(business.code);
+        updateSingleBaskets(); visual('basketPulse',button,chosen,$('product').querySelector('img')||$('product'));
       });
       button.addEventListener('dragover', event => {
         if (!state.busy && state.current && event.dataTransfer.types.includes('text/plain')) {
@@ -113,12 +144,19 @@ window.EClassification = (() => {
         if (state.current?.item_id !== id && !mayLeave()) return;
         run(async () => {
           if (state.current?.item_id !== id) await open(id);
-          if (state.current?.item_id === id) { state.selected.add(business.code); renderBaskets(); }
+          if (state.current?.item_id === id) {
+            const chosen=!state.selected.has(business.code);
+            state.selected.add(business.code); updateSingleBaskets();
+            if(chosen) {
+              const target=[...area.querySelectorAll('button')].find(el=>el.dataset.code===business.code);
+              visual('basketPulse',target,true,$('product').querySelector('img')||$('product'));
+            }
+          }
         });
       });
       area.append(button);
     }
-    controls();
+    updateSingleBaskets();
   }
   function renderQueue() {
     const area = $('queue'); area.replaceChildren();
@@ -132,7 +170,9 @@ window.EClassification = (() => {
         if (state.busy || state.batch) event.preventDefault();
         else event.dataTransfer.setData('text/plain',item.item_id);
       });
-      card.append(picture(item.item_id),node('strong',item.name));
+      const statusBadge=node('span',labels[item.status]||'—','queue-state');
+      statusBadge.dataset.status=item.status;
+      card.append(picture(item.item_id),node('strong',item.name),statusBadge);
       card.title = (item.group_path || 'Без группы') + ' · ' + labels[item.status];
       card.addEventListener('click', event => {
         if (state.batch) {
@@ -145,6 +185,7 @@ window.EClassification = (() => {
       area.append(card);
     }
     $('page').textContent = 'Страница ' + (Math.floor(state.offset/state.limit)+1);
+    $('queue-count').textContent='На странице: '+number.format(state.rows.length);
     area.classList.toggle('batch-selection',state.batch);
     if (state.batch) updateBatch();
     controls();
@@ -157,10 +198,12 @@ window.EClassification = (() => {
       if (state.busy) event.preventDefault();
       else event.dataTransfer.setData('text/plain',item.item_id);
     };
-    const info = node('div','');
-    info.append(node('h2',item.name),node('p',
-      (item.group_path || 'Без группы') + (item.article ? ' · ' + item.article : '') +
-      ' · ' + labels[item.status] + ' · версия ' + item.version,'meta'));
+    const info=node('div',undefined,'product-details'), status=node('span',labels[item.status]||'—','product-state');
+    status.dataset.status=item.status;
+    const meta=node('div',undefined,'product-meta');
+    meta.append(status,node('span','Версия '+item.version,'muted'));
+    info.append(meta,node('h2',item.name),node('p',
+      (item.group_path || 'Без группы') + (item.article ? ' · Артикул '+item.article : ''),'meta'));
     area.append(picture(item.item_id,true),info);
     const log = $('history'); log.replaceChildren();
     if (!history.length) log.append(node('p','Правок ещё нет.','muted'));
@@ -217,12 +260,16 @@ window.EClassification = (() => {
       for (const key of Object.keys(labels)) $('metric-'+key).textContent = number.format(result.counts[key]);
       const completed = result.counts.classified + result.counts.none;
       $('class-progress').max = result.total || 1; $('class-progress').value = completed;
+      const ratio=result.total ? completed/result.total : 0;
+      $('class-percent').textContent=Math.round(ratio*100)+'%';
+      visual('ring',$('class-ring'),ratio);
       $('class-progress-text').textContent = 'Обработано ' + number.format(completed) + ' из ' +
         number.format(result.total) + ' (' + (result.total ? Math.round(completed/result.total*100) : 0) +
         '%). Отложенные товары не считаются завершёнными.';
     } catch (error) {
       for (const key of ['all',...Object.keys(labels)]) $('metric-'+key).textContent = '—';
       $('class-progress').value = 0;
+      $('class-percent').textContent='—'; visual('ring',$('class-ring'),0);
       $('class-progress-text').textContent = 'Не удалось получить прогресс. Обновите страницу или нажмите «Обновить».';
     }
   }
@@ -260,6 +307,8 @@ window.EClassification = (() => {
         message('Товар изменён другим сотрудником. Карточка обновлена; проверьте корзины заново.',true);
         await refreshSummary(); return;
       }
+      // A fulfilled POST means the transaction has committed. A failed or conflicting write never celebrates.
+      visual('confirmed','Сохранено: '+labels[saved.status],saved.version>item.version && saved.status!=='deferred');
       clearItem('Сохранено. Загружаем следующий товар…');
       await refreshSummary();
       try {
@@ -301,6 +350,7 @@ window.EClassification = (() => {
   function updateBatch() {
     const count=state.batchItems.size;
     $('batch-count').textContent='Выбрано: '+count+' из '+BATCH_LIMIT;
+    $('batch-basket-count').textContent='Корзин: '+state.batchCodes.size;
     for(const card of $('queue').querySelectorAll('.card')) {
       const chosen=state.batchItems.has(card.dataset.itemId);
       card.classList.toggle('active',chosen);
@@ -324,13 +374,28 @@ window.EClassification = (() => {
   function renderBatchBaskets() {
     const area=$('batch-baskets'); area.replaceChildren();
     for(const business of state.businesses.filter(row=>row.assignable)) {
-      const button=node('button','','basket'); button.type='button'; button.dataset.code=business.code;
-      button.append(node('span',icons[business.code]||'📦'),node('strong',business.name));
+      const button=basketButton(business,false);
       button.addEventListener('click',()=>{
         if(state.busy||!state.batch) return;
-        if(state.batchCodes.has(business.code)) state.batchCodes.delete(business.code);
-        else state.batchCodes.add(business.code);
-        updateBatch();
+        const chosen=!state.batchCodes.has(business.code);
+        if(chosen) state.batchCodes.add(business.code); else state.batchCodes.delete(business.code);
+        updateBatch(); visual('basketPulse',button,chosen,null);
+      });
+      button.addEventListener('dragover',event=>{
+        if(state.batch && !state.busy && groupDragging && state.batchItems.size &&
+          event.dataTransfer.types.includes('application/x-ecz-classification-group')) {
+          event.preventDefault(); button.classList.add('drag-over');
+        }
+      });
+      button.addEventListener('dragleave',()=>button.classList.remove('drag-over'));
+      button.addEventListener('drop',event=>{
+        button.classList.remove('drag-over');
+        if(!state.batch||state.busy||!groupDragging||!state.batchItems.size||
+          event.dataTransfer.getData('application/x-ecz-classification-group')!=='selected') return;
+        event.preventDefault(); groupDragging=false;
+        const chosen=!state.batchCodes.has(business.code);
+        state.batchCodes.add(business.code);updateBatch();
+        if(chosen) visual('basketPulse',button,true,$('batch-drag'));
       });
       area.append(button);
     }
@@ -361,7 +426,8 @@ window.EClassification = (() => {
     state.batch=!state.batch;
     clearBatch(); clearSingle(); $('note').value='';
     $('class-batch-mode').setAttribute('aria-pressed',String(state.batch));
-    $('class-batch-mode').textContent=state.batch?'Одиночная разметка':'Групповая разметка';
+    $('class-batch-mode').querySelector('.mode-label').textContent=state.batch?'Одиночная разметка':'Групповая разметка';
+    $('class-workbench').classList.toggle('batch-mode',state.batch);
     $('class-single-workspace').hidden=state.batch;
     for(const id of ['batch-hint','batch-toolbar','batch-panel']) $(id).hidden=!state.batch;
     message(''); batchMessage('');
@@ -398,6 +464,7 @@ window.EClassification = (() => {
       }
       clearBatch(); updateBatch();
       const saved='Изменено: '+result.changed+'; уже соответствовали: '+result.unchanged+'.';
+      visual('confirmed',result.changed>0?'Группа сохранена · изменено '+result.changed:'Группа уже соответствует выбору',result.changed>0 && action!=='deferred');
       await refreshSummary();
       try { await loadQueue(); batchMessage(saved); message(saved); }
       catch { batchMessage(saved+' Не удалось обновить очередь. Нажмите «Обновить».',true); }
@@ -459,6 +526,16 @@ window.EClassification = (() => {
         try {await loadQueue(state.status,state.query,0);}
         catch(error){state.limit=previous;$('batch-size').value=String(previous);throw error;}
       });
+    });
+    $('batch-drag').addEventListener('dragstart',event=>{
+      if(!state.batch||state.busy||!state.batchItems.size){event.preventDefault();return;}
+      groupDragging=true;
+      event.dataTransfer.setData('application/x-ecz-classification-group','selected');
+      event.dataTransfer.effectAllowed='copy';
+    });
+    $('batch-drag').addEventListener('dragend',()=>{
+      groupDragging=false;
+      for(const button of $('batch-baskets').querySelectorAll('button'))button.classList.remove('drag-over');
     });
     $('batch-page-all').addEventListener('click',()=>{if(!state.busy)addBatchRows(state.rows);});
     $('batch-clear').addEventListener('click',()=>{if(!state.busy){clearBatch();batchMessage('');updateBatch();}});

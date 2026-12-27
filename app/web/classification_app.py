@@ -89,7 +89,9 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         html = (ASSETS / name).read_text(encoding='utf-8')
         assets = [f'{Path(name).stem}.{suffix}' for suffix in ('css', 'js')]
         if name == 'admin.html':
-            assets.extend(('admin_supply.js', 'admin_registration.js', 'admin_system.js'))
+            assets.extend(('admin_supply.js', 'admin_registration.js', 'admin_system.js',
+                           'experience.css', 'experience.js', 'vendor-gsap-3.13.0.min.js',
+                           'vendor-animate-4.1.1.min.css', 'vendor-lucide-icons.js'))
             if classification:
                 html = html.replace('<!-- CLASSIFICATION_SECTION -->', (ASSETS / 'classification.html').read_text(encoding='utf-8'))
                 html = html.replace('<!-- CLASSIFICATION_ASSETS -->',
@@ -152,6 +154,20 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
 
     async def admin_css(request):
         return web.FileResponse(ASSETS / 'admin.css', headers={'Content-Type': 'text/css; charset=utf-8'})
+
+    # Только фиксированный список публичных UI-файлов; нет произвольной раздачи файлов.
+    experience_assets = {
+        'experience.css': 'text/css',
+        'experience.js': 'text/javascript',
+        'vendor-gsap-3.13.0.min.js': 'text/javascript',
+        'vendor-animate-4.1.1.min.css': 'text/css',
+        'vendor-lucide-icons.js': 'text/javascript',
+    }
+
+    def experience_asset_handler(filename, content_type):
+        async def handler(request):
+            return web.FileResponse(ASSETS / filename, headers={'Content-Type': content_type + '; charset=utf-8'})
+        return handler
 
     async def login_config(request):
         return web.json_response({'telegram': bool(token), 'widget_username': widget_username,
@@ -327,6 +343,8 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     app.router.add_get('/classification', classification_page)
     app.router.add_get('/admin.js', admin_js)
     app.router.add_get('/admin.css', admin_css)
+    for filename, content_type in experience_assets.items():
+        app.router.add_get('/' + filename, experience_asset_handler(filename, content_type))
     app.router.add_get('/api/login-config', login_config)
     app.router.add_post('/api/login-widget', widget_login)
     app.router.add_post('/api/logout', logout)

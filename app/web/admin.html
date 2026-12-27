@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Кабинет ЕЦЗ</title>
   <link rel="stylesheet" href="/admin.css">
+  <link rel="stylesheet" href="/vendor-animate-4.1.1.min.css">
+  <link rel="stylesheet" href="/experience.css">
+  <script src="/vendor-gsap-3.13.0.min.js" defer></script>
+  <script src="/vendor-lucide-icons.js" defer></script>
+  <script src="/experience.js" defer></script>
   <script src="/admin_supply.js" defer></script>
   <script src="/admin_registration.js" defer></script>
   <script src="/admin_system.js" defer></script>
@@ -15,11 +20,11 @@
   <header class="topbar">
     <a class="brand" href="/" aria-label="ЕЦЗ — главная"><span class="brand-mark">ЕЦЗ</span><span class="brand-text"><strong>Единый центр закупок</strong><small>Кабинет сотрудников</small></span></a>
     <div class="topbar-actions">
-      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Включить тёмную тему" aria-pressed="false"><span id="theme-icon" aria-hidden="true">☾</span><span id="theme-label">Тёмная тема</span></button>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Включить тёмную тему" aria-pressed="false"><span id="theme-icon" data-icon="Moon" aria-hidden="true">☾</span><span id="theme-label">Тёмная тема</span></button>
       <div id="account" class="account" hidden>
         <div class="account-avatar" aria-hidden="true">Е</div>
         <div class="account-details"><strong id="identity"></strong><small id="role"></small></div>
-        <button id="logout" type="button">Выйти</button>
+        <button id="logout" type="button"><span data-icon="LogOut" aria-hidden="true"></span>Выйти</button>
       </div>
     </div>
   </header>
@@ -35,11 +40,11 @@
     </section>
     <div id="workspace" class="layout" hidden>
       <nav class="navigation" aria-label="Разделы кабинета">
-        <a class="nav-link current" href="/" aria-current="page"><span class="nav-icon icon-overview" aria-hidden="true">▦</span><span>Обзор</span></a>
-        <a id="classification-nav" class="nav-link" href="/classification"><span class="nav-icon icon-catalog" aria-hidden="true">▤</span><span>Классификация товаров</span></a>
-        <a id="supply-nav" class="nav-link" href="/supply-requests" hidden><span class="nav-icon icon-supply" aria-hidden="true">▣</span><span>Заявки на поставку</span></a>
-        <a id="registration-nav" class="nav-link" href="/registrations" hidden><span class="nav-icon icon-client" aria-hidden="true">♙</span><span>Регистрация клиентов</span></a>
-        <a id="system-nav" class="nav-link" href="/system" hidden><span class="nav-icon icon-system" aria-hidden="true">◉</span><span>Состояние системы</span></a>
+        <a class="nav-link current" href="/" aria-current="page"><span class="nav-icon icon-overview" data-icon="LayoutDashboard" aria-hidden="true">▦</span><span>Обзор</span></a>
+        <a id="classification-nav" class="nav-link" href="/classification"><span class="nav-icon icon-catalog" data-icon="Boxes" aria-hidden="true">▤</span><span>Классификация товаров</span></a>
+        <a id="supply-nav" class="nav-link" href="/supply-requests" hidden><span class="nav-icon icon-supply" data-icon="ClipboardList" aria-hidden="true">▣</span><span>Заявки на поставку</span></a>
+        <a id="registration-nav" class="nav-link" href="/registrations" hidden><span class="nav-icon icon-client" data-icon="UsersRound" aria-hidden="true">♙</span><span>Регистрация клиентов</span></a>
+        <a id="system-nav" class="nav-link" href="/system" hidden><span class="nav-icon icon-system" data-icon="Activity" aria-hidden="true">◉</span><span>Состояние системы</span></a>
       </nav>
       <section id="overview" class="content" aria-labelledby="overview-title">
         <div class="overview-hero">
@@ -48,14 +53,14 @@
             <p id="overview-description">Управление каталогом, клиентами и поставками ЕЦЗ.</p>
             <div id="overview-health" class="hero-health" hidden><span id="overview-state" class="hero-state" data-state="unknown">Состояние не проверено</span><span id="overview-checked"></span></div>
           </div>
-          <button id="overview-refresh" class="hero-refresh" type="button" hidden>↻ Обновить данные</button>
+          <button id="overview-refresh" class="hero-refresh" type="button" hidden><span data-icon="RefreshCw" aria-hidden="true"></span> Обновить данные</button>
         </div>
         <div id="overview-admin" hidden>
           <div class="overview-kpis" aria-label="Рабочие показатели">
-            <a class="kpi kpi-violet" href="/registrations"><span class="kpi-label">Регистрации на проверке</span><strong id="overview-reg">—</strong><span class="kpi-cta">Проверить анкеты <span aria-hidden="true">↗</span></span></a>
-            <a class="kpi kpi-blue" href="/supply-requests"><span class="kpi-label">Открытые заявки</span><strong id="overview-supply">—</strong><span class="kpi-cta">Управление заявками <span aria-hidden="true">↗</span></span></a>
-            <a class="kpi kpi-teal" href="/classification"><span class="kpi-label">Новые товары</span><strong id="overview-new">—</strong><span class="kpi-cta">Разметить каталог <span aria-hidden="true">↗</span></span></a>
-            <a class="kpi kpi-amber" href="/system"><span class="kpi-label">Просроченные уведомления</span><strong id="overview-overdue">—</strong><span class="kpi-cta">Проверить очередь <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-violet" href="/registrations"><span class="kpi-label">Регистрации на проверке</span><span class="kpi-icon" data-icon="UsersRound" aria-hidden="true"></span><strong id="overview-reg">—</strong><span class="kpi-cta">Проверить анкеты <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-blue" href="/supply-requests"><span class="kpi-label">Открытые заявки</span><span class="kpi-icon" data-icon="ClipboardList" aria-hidden="true"></span><strong id="overview-supply">—</strong><span class="kpi-cta">Управление заявками <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-teal" href="/classification"><span class="kpi-label">Новые товары</span><span class="kpi-icon" data-icon="PackageOpen" aria-hidden="true"></span><strong id="overview-new">—</strong><span class="kpi-cta">Разметить каталог <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-amber" href="/system"><span class="kpi-label">Просроченные уведомления</span><span class="kpi-icon" data-icon="Bell" aria-hidden="true"></span><strong id="overview-overdue">—</strong><span class="kpi-cta">Проверить очередь <span aria-hidden="true">↗</span></span></a>
           </div>
           <div class="overview-info-grid">
             <section class="overview-panel">
@@ -73,24 +78,24 @@
         <h2 class="overview-module-title">Рабочие разделы</h2>
         <div class="modules-grid">
           <a class="module module-teal" href="/classification">
-            <div class="module-icon" aria-hidden="true">▤</div>
+            <div class="module-icon" data-icon="Boxes" aria-hidden="true">▤</div>
             <div class="module-info"><h2>Классификация товаров</h2><p>Разметка каталога, корзины по видам бизнеса и история.</p></div>
-            <span class="arrow" aria-hidden="true">→</span>
+            <span class="arrow" data-icon="ArrowUpRight" aria-hidden="true">→</span>
           </a>
           <a id="supply-module" class="module module-blue" href="/supply-requests" hidden>
-            <div class="module-icon" aria-hidden="true">▣</div>
+            <div class="module-icon" data-icon="ClipboardList" aria-hidden="true">▣</div>
             <div class="module-info"><h2>Заявки на поставку</h2><p>Обработка потребностей клиентов и сводка открытого спроса.</p></div>
-            <span class="arrow" aria-hidden="true">→</span>
+            <span class="arrow" data-icon="ArrowUpRight" aria-hidden="true">→</span>
           </a>
           <a id="registration-module" class="module module-violet" href="/registrations" hidden>
-            <div class="module-icon" aria-hidden="true">♙</div>
+            <div class="module-icon" data-icon="UsersRound" aria-hidden="true">♙</div>
             <div class="module-info"><h2>Регистрация клиентов</h2><p>Проверка анкет, привязка контрагентов и решения.</p></div>
-            <span class="arrow" aria-hidden="true">→</span>
+            <span class="arrow" data-icon="ArrowUpRight" aria-hidden="true">→</span>
           </a>
           <a id="system-module" class="module module-amber" href="/system" hidden>
-            <div class="module-icon" aria-hidden="true">◉</div>
+            <div class="module-icon" data-icon="Activity" aria-hidden="true">◉</div>
             <div class="module-info"><h2>Состояние системы</h2><p>Фоновые службы, актуальность данных, бэкапы и уведомления.</p></div>
-            <span class="arrow" aria-hidden="true">→</span>
+            <span class="arrow" data-icon="ArrowUpRight" aria-hidden="true">→</span>
           </a>
         </div>
       </section>

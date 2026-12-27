@@ -12,7 +12,7 @@ EXCLUDED_DIRS = frozenset({
 })
 EXTENSIONS = frozenset({
     ".py", ".md", ".txt", ".mako", ".ini", ".toml", ".yaml", ".yml",
-    ".html", ".js", ".css", ".cmd",
+    ".html", ".js", ".cjs", ".css", ".cmd",
 })
 SPECIAL_FILES = frozenset({".gitignore", ".gitattributes", "Dockerfile", ".dockerignore"})
 
