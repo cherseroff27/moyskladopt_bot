@@ -54,6 +54,8 @@ window.ERegistration = (() => {
         const row = element('article',undefined,'request-row');
         row.append(block(item.organization_name || item.full_name || 'Анкета не заполнена','№'+item.id+' · '+fmtDate(item.created_at)),
           block(item.full_name || '—',item.phone),block(item.business_type || 'Вид бизнеса не указан',item.status_label));
+        const status = row.children[2].querySelector('small');
+        if (status) {status.className = 'request-status'; status.dataset.status = item.status;}
         const button = element('button','Открыть'); button.type = 'button'; button.addEventListener('click',()=>open(item.id));
         row.append(button); area.append(row);
       }

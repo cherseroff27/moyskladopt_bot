@@ -50,7 +50,9 @@ window.ESupply = (() => {
           block(item.organization || item.client_name || 'Клиент', item.organization ? item.client_name : null),
           block(quantity(item.quantity, item.unit), item.warehouse_name));
         const actions = element('div');
-        actions.append(element('small', item.status_label, 'request-status'));
+        const status = element('small', item.status_label, 'request-status');
+        status.dataset.status = item.status;
+        actions.append(status);
         const button = element('button', 'Открыть');
         button.type = 'button'; button.addEventListener('click', () => open(item.id));
         actions.append(button); row.append(actions);

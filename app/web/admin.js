@@ -21,9 +21,151 @@ async function api(url, data) {
   return result;
 }
 
+// Theme is a display preference only; no session or customer data in browser storage.
+const themeStorageKey = 'ecz-cabinet-theme';
+function applyTheme(theme) {
+  const dark = theme === 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme-toggle').setAttribute('aria-pressed', String(dark));
+  $('theme-toggle').setAttribute('aria-label', dark ? 'Включить светлую тему' : 'Включить тёмную тему');
+  $('theme-icon').textContent = dark ? '☀' : '☾';
+  $('theme-label').textContent = dark ? 'Светлая тема' : 'Тёмная тема';
+}
+let initialTheme = 'light';
+try {
+  const savedTheme = localStorage.getItem(themeStorageKey);
+  initialTheme = savedTheme === 'dark' || savedTheme === 'light' ? savedTheme :
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+} catch { /* Storage may be disabled in Telegram's webview. */ }
+applyTheme(initialTheme);
+$('theme-toggle').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  try { localStorage.setItem(themeStorageKey, next); } catch { /* Theme still works for this page. */ }
+});
+
+const overviewNumbers = ['overview-reg','overview-supply','overview-new','overview-overdue'];
+const fmtOverview = v => Number.isSafeInteger(v) && v >= 0 ? v.toLocaleString('ru-RU') : '—';
+const fmtOverviewDate = value => {
+  if (!value) return 'Нет данных';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Нет данных' :
+    new Intl.DateTimeFormat('ru-RU', {timeZone:'Europe/Moscow', dateStyle:'short', timeStyle:'short'}).format(date) + ' МСК';
+};
+let overviewEnabled = false, overviewController = null, overviewTimer = null, overviewGeneration = 0;
+function overviewNode(tag, text, css) {
+  const el = document.createElement(tag);
+  if (css) el.className = css;
+  el.textContent = text;
+  return el;
+}
+function clearOverview() {
+  for (const id of overviewNumbers) $(id).textContent = '—';
+  $('overview-state').dataset.state = 'unknown';
+  $('overview-state').textContent = 'Состояние не проверено';
+  $('overview-checked').textContent = '';
+  $('overview-progress-value').textContent = '—';
+  $('overview-progress-info').textContent = 'Нет данных';
+  $('overview-progress').value = 0;
+  $('overview-warehouses').replaceChildren(overviewNode('p','Нет данных по складам.','muted'));
+}
+function renderOverview(data) {
+  // All numbers are server-provided aggregates; absence is never replaced with a zero.
+  $('overview-reg').textContent = fmtOverview(data.work?.registrations);
+  $('overview-supply').textContent = fmtOverview(data.work?.supply_requests);
+  $('overview-new').textContent = fmtOverview(data.catalog?.counts?.new);
+  $('overview-overdue').textContent = fmtOverview(data.notifications?.overdue);
+  const c = data.catalog;
+  const done = Number.isSafeInteger(c?.counts?.classified) && Number.isSafeInteger(c?.counts?.none) ?
+    c.counts.classified + c.counts.none : null;
+  if (Number.isSafeInteger(c?.total) && c.total > 0 && done !== null && done >= 0 && done <= c.total) {
+    $('overview-progress').value = done / c.total;
+    $('overview-progress-value').textContent = Math.round(done / c.total * 100) + '%';
+    $('overview-progress-info').textContent = fmtOverview(done) + ' из ' + fmtOverview(c.total) + ' обработано';
+  } else {
+    $('overview-progress').value = 0;
+    $('overview-progress-value').textContent = '—';
+    $('overview-progress-info').textContent = c?.total === 0 ? 'Рабочий каталог пуст' : 'Нет данных';
+  }
+  const warehouses = Array.isArray(data.warehouses) ? data.warehouses : [];
+  const labels = {ok:'В норме', warning:'Устарел', error:'Ошибка', unknown:'Нет данных'};
+  const area = $('overview-warehouses');
+  area.replaceChildren();
+  for (const row of warehouses) {
+    const el = overviewNode('div','','overview-warehouse');
+    const status = Object.hasOwn(labels,row.status) ? row.status : 'unknown';
+    el.append(overviewNode('strong',row.name),overviewNode('span',labels[status],'system-pill '+status),
+      overviewNode('small','Снимок: '+fmtOverviewDate(row.last_completed_at)));
+    area.append(el);
+  }
+  if (!warehouses.length) area.append(overviewNode('p','Нет данных по складам.','muted'));
+  let health = 'unknown';
+  if (data.database?.status === 'error' || data.runtime?.status === 'error') health = 'error';
+  else if (data.database?.status === 'ok') {
+    health = data.runtime?.status === 'ok' && data.notifications?.status === 'ok' &&
+      warehouses.length === 2 && warehouses.every(row => row.status === 'ok') ? 'ok' : 'warning';
+  }
+  $('overview-state').dataset.state = health;
+  $('overview-state').textContent = {ok:'Система в норме',warning:'Требует внимания',error:'Обнаружена ошибка',unknown:'Нет данных'}[health];
+  $('overview-checked').textContent = 'Проверено: ' + fmtOverviewDate(data.checked_at);
+}
+async function refreshOverview() {
+  if (!overviewEnabled || document.hidden || overviewController) return;
+  const generation = ++overviewGeneration;
+  const controller = new AbortController();
+  overviewController = controller;
+  const timeout = setTimeout(() => controller.abort(),12000);
+  $('overview-refresh').disabled = true;
+  try {
+    const response = await fetch('/api/system/status', {credentials:'same-origin',cache:'no-store',signal:controller.signal});
+    if (generation !== overviewGeneration || !overviewEnabled) return;
+    if (response.status === 403) { stopOverview(); location.reload(); return; }
+    if (!response.ok) throw new Error('status');
+    const data = await response.json();
+    if (generation !== overviewGeneration || !overviewEnabled) return;
+    renderOverview(data);
+    $('workspace-message').textContent = '';
+  } catch {
+    if (generation === overviewGeneration && overviewEnabled) {
+      clearOverview();
+      $('workspace-message').textContent = 'Не удалось обновить показатели. Повторите попытку.';
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (overviewController === controller) overviewController = null;
+    $('overview-refresh').disabled = false;
+  }
+}
+function stopOverview() {
+  overviewEnabled = false;
+  overviewGeneration++;
+  overviewController?.abort();
+  overviewController = null;
+  if (overviewTimer !== null) clearInterval(overviewTimer);
+  overviewTimer = null;
+  $('overview-admin').hidden = true;
+  $('overview-health').hidden = true;
+  $('overview-refresh').hidden = true;
+  $('workspace-message').textContent = '';
+  clearOverview();
+}
+function startOverview() {
+  if (overviewEnabled) return;
+  overviewEnabled = true;
+  $('overview-admin').hidden = false;
+  $('overview-health').hidden = false;
+  $('overview-refresh').hidden = false;
+  refreshOverview();
+  overviewTimer = setInterval(refreshOverview,60000);
+}
+$('overview-refresh').addEventListener('click',refreshOverview);
+document.addEventListener('visibilitychange',refreshOverview);
+window.addEventListener('pagehide',stopOverview);
+
 function showAccount(profile) {
   const admin = profile.role === 'administrator';
   $('identity').textContent = 'Сотрудник ' + profile.actor;
+  $('overview-description').textContent = admin ? 'Управление каталогом, клиентами и поставками ЕЦЗ.' : 'Разметка каталога для персональных подборок клиентов.';
   $('role').textContent = admin ? 'Администратор' : 'Классификатор';
   $('system-nav').hidden = !admin;
   $('system-module').hidden = !admin;
@@ -58,9 +200,12 @@ function showAccount(profile) {
   $('login').hidden = true;
   $('account').hidden = false;
   $('workspace').hidden = false;
+  if (admin && !supply && !registration && !classification && !system) startOverview();
+  else stopOverview();
 }
 
 function showLogin(message) {
+  stopOverview();
   $('login-message').textContent = message;
   $('login').hidden = false;
   $('account').hidden = true;

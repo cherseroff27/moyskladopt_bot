@@ -13,65 +13,86 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/" aria-label="ЕЦЗ — главная"><span class="brand-mark">ЕЦЗ</span><span>Кабинет сотрудников</span></a>
-    <div id="account" class="account" hidden>
-      <div><strong id="identity"></strong><small id="role"></small></div>
-      <button id="logout" type="button">Выйти</button>
+    <a class="brand" href="/" aria-label="ЕЦЗ — главная"><span class="brand-mark">ЕЦЗ</span><span class="brand-text"><strong>Единый центр закупок</strong><small>Кабинет сотрудников</small></span></a>
+    <div class="topbar-actions">
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Включить тёмную тему" aria-pressed="false"><span id="theme-icon" aria-hidden="true">☾</span><span id="theme-label">Тёмная тема</span></button>
+      <div id="account" class="account" hidden>
+        <div class="account-avatar" aria-hidden="true">Е</div>
+        <div class="account-details"><strong id="identity"></strong><small id="role"></small></div>
+        <button id="logout" type="button">Выйти</button>
+      </div>
     </div>
   </header>
   <main>
     <section id="login" class="login-panel" aria-labelledby="login-title">
-      <h1 id="login-title">Вход в кабинет</h1>
-      <p id="login-message" role="status" aria-live="polite">Проверяем сессию…</p>
-      <div id="telegram-login"></div>
-      <button type="button" id="retry" hidden>Повторить проверку</button>
+      <div class="login-visual" aria-hidden="true"><div class="login-mark">ЕЦЗ</div></div>
+      <div class="login-body">
+        <h1 id="login-title">Вход в кабинет</h1>
+        <p id="login-message" role="status" aria-live="polite">Проверяем сессию…</p>
+        <div id="telegram-login"></div>
+        <button type="button" id="retry" class="primary-button" hidden>Повторить проверку</button>
+      </div>
     </section>
     <div id="workspace" class="layout" hidden>
       <nav class="navigation" aria-label="Разделы кабинета">
-        <a class="nav-link current" href="/" aria-current="page">Обзор</a>
-        <a id="classification-nav" class="nav-link" href="/classification">Классификация товаров</a>
-        <a id="supply-nav" class="nav-link" href="/supply-requests" hidden>Заявки на поставку</a>
-        <a id="registration-nav" class="nav-link" href="/registrations" hidden>Регистрация клиентов</a>
-        <a id="system-nav" class="nav-link" href="/system" hidden>Состояние системы</a>
+        <a class="nav-link current" href="/" aria-current="page"><span class="nav-icon icon-overview" aria-hidden="true">▦</span><span>Обзор</span></a>
+        <a id="classification-nav" class="nav-link" href="/classification"><span class="nav-icon icon-catalog" aria-hidden="true">▤</span><span>Классификация товаров</span></a>
+        <a id="supply-nav" class="nav-link" href="/supply-requests" hidden><span class="nav-icon icon-supply" aria-hidden="true">▣</span><span>Заявки на поставку</span></a>
+        <a id="registration-nav" class="nav-link" href="/registrations" hidden><span class="nav-icon icon-client" aria-hidden="true">♙</span><span>Регистрация клиентов</span></a>
+        <a id="system-nav" class="nav-link" href="/system" hidden><span class="nav-icon icon-system" aria-hidden="true">◉</span><span>Состояние системы</span></a>
       </nav>
       <section id="overview" class="content" aria-labelledby="overview-title">
-        <div class="heading">
-          <h1 id="overview-title">Рабочий кабинет</h1>
-          <p>Выберите раздел для работы с ботом ЕЦЗ.</p>
+        <div class="overview-hero">
+          <div class="hero-copy">
+            <h1 id="overview-title">Рабочий кабинет</h1>
+            <p id="overview-description">Управление каталогом, клиентами и поставками ЕЦЗ.</p>
+            <div id="overview-health" class="hero-health" hidden><span id="overview-state" class="hero-state" data-state="unknown">Состояние не проверено</span><span id="overview-checked"></span></div>
+          </div>
+          <button id="overview-refresh" class="hero-refresh" type="button" hidden>↻ Обновить данные</button>
         </div>
-        <a class="module" href="/classification">
-          <div class="module-icon" aria-hidden="true">▦</div>
-          <div class="module-info">
-            <h2>Классификация товаров</h2>
-            <p>Распределение товаров по видам бизнеса, очередь и история изменений.</p>
+        <div id="overview-admin" hidden>
+          <div class="overview-kpis" aria-label="Рабочие показатели">
+            <a class="kpi kpi-violet" href="/registrations"><span class="kpi-label">Регистрации на проверке</span><strong id="overview-reg">—</strong><span class="kpi-cta">Проверить анкеты <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-blue" href="/supply-requests"><span class="kpi-label">Открытые заявки</span><strong id="overview-supply">—</strong><span class="kpi-cta">Управление заявками <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-teal" href="/classification"><span class="kpi-label">Новые товары</span><strong id="overview-new">—</strong><span class="kpi-cta">Разметить каталог <span aria-hidden="true">↗</span></span></a>
+            <a class="kpi kpi-amber" href="/system"><span class="kpi-label">Просроченные уведомления</span><strong id="overview-overdue">—</strong><span class="kpi-cta">Проверить очередь <span aria-hidden="true">↗</span></span></a>
           </div>
-          <span class="arrow" aria-hidden="true">→</span>
-        </a>
-        <a id="supply-module" class="module" href="/supply-requests" hidden>
-          <div class="module-icon" aria-hidden="true">▤</div>
-          <div class="module-info">
-            <h2>Заявки на поставку</h2>
-            <p>Потребности клиентов, статусы обработки и сводка открытого спроса.</p>
+          <div class="overview-info-grid">
+            <section class="overview-panel">
+              <div class="panel-heading"><h2>Остатки по торговым точкам</h2><a href="/system" class="text-link">Подробнее ↗</a></div>
+              <div id="overview-warehouses" class="overview-warehouses"><p class="muted">Ожидание данных…</p></div>
+            </section>
+            <section class="overview-panel">
+              <div class="panel-heading"><h2>Классификация товаров</h2><a href="/classification" class="text-link">Открыть ↗</a></div>
+              <div class="overview-progress-head"><strong id="overview-progress-value">—</strong><span id="overview-progress-info" class="muted">Ожидание данных…</span></div>
+              <progress id="overview-progress" value="0" max="1" aria-label="Доля окончательно размеченных товаров"></progress>
+            </section>
           </div>
-          <span class="arrow" aria-hidden="true">→</span>
-        </a>
-        <a id="registration-module" class="module" href="/registrations" hidden>
-          <div class="module-icon" aria-hidden="true">♙</div>
-          <div class="module-info">
-            <h2>Регистрация клиентов</h2>
-            <p>Проверка анкет, привязка контрагентов, решения и история.</p>
-          </div>
-          <span class="arrow" aria-hidden="true">→</span>
-        </a>
-        <a id="system-module" class="module" href="/system" hidden>
-          <div class="module-icon" aria-hidden="true">◉</div>
-          <div class="module-info">
-            <h2>Состояние системы</h2>
-            <p>Службы, актуальность остатков, очередь уведомлений и резервные копии.</p>
-          </div>
-          <span class="arrow" aria-hidden="true">→</span>
-        </a>
+        </div>
         <p id="workspace-message" role="status" aria-live="polite"></p>
+        <h2 class="overview-module-title">Рабочие разделы</h2>
+        <div class="modules-grid">
+          <a class="module module-teal" href="/classification">
+            <div class="module-icon" aria-hidden="true">▤</div>
+            <div class="module-info"><h2>Классификация товаров</h2><p>Разметка каталога, корзины по видам бизнеса и история.</p></div>
+            <span class="arrow" aria-hidden="true">→</span>
+          </a>
+          <a id="supply-module" class="module module-blue" href="/supply-requests" hidden>
+            <div class="module-icon" aria-hidden="true">▣</div>
+            <div class="module-info"><h2>Заявки на поставку</h2><p>Обработка потребностей клиентов и сводка открытого спроса.</p></div>
+            <span class="arrow" aria-hidden="true">→</span>
+          </a>
+          <a id="registration-module" class="module module-violet" href="/registrations" hidden>
+            <div class="module-icon" aria-hidden="true">♙</div>
+            <div class="module-info"><h2>Регистрация клиентов</h2><p>Проверка анкет, привязка контрагентов и решения.</p></div>
+            <span class="arrow" aria-hidden="true">→</span>
+          </a>
+          <a id="system-module" class="module module-amber" href="/system" hidden>
+            <div class="module-icon" aria-hidden="true">◉</div>
+            <div class="module-info"><h2>Состояние системы</h2><p>Фоновые службы, актуальность данных, бэкапы и уведомления.</p></div>
+            <span class="arrow" aria-hidden="true">→</span>
+          </a>
+        </div>
       </section>
       <!-- CLASSIFICATION_SECTION -->
       <section id="supply-section" class="content" aria-labelledby="supply-title" hidden>
