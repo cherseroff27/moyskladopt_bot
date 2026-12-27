@@ -15,6 +15,7 @@ from app.services import product_classification_service as service
 from app.web.classification_auth import Sessions, verify_init_data, verify_login_widget
 from app.web.supply_requests_api import install_supply_routes
 from app.web.registrations_api import install_registration_routes
+from app.services.system_status_service import system_snapshot
 
 ASSETS = Path(__file__).parent
 
@@ -88,7 +89,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         html = (ASSETS / name).read_text(encoding='utf-8')
         assets = [f'{Path(name).stem}.{suffix}' for suffix in ('css', 'js')]
         if name == 'admin.html':
-            assets.extend(('admin_supply.js', 'admin_registration.js'))
+            assets.extend(('admin_supply.js', 'admin_registration.js', 'admin_system.js'))
             if classification:
                 html = html.replace('<!-- CLASSIFICATION_SECTION -->', (ASSETS / 'classification.html').read_text(encoding='utf-8'))
                 html = html.replace('<!-- CLASSIFICATION_ASSETS -->',
@@ -118,6 +119,20 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         except PermissionError:
             return web.HTTPFound('/')
         return html_asset('admin.html')
+
+    async def system_page(request):
+        try:
+            require_admin(request)
+        except PermissionError:
+            return web.HTTPFound('/')
+        return html_asset('admin.html')
+
+    async def system_data(request):
+        identity = require_admin(request)
+        return web.json_response(await system_snapshot(identity, local=public_origin is None))
+
+    async def system_js(request):
+        return web.FileResponse(ASSETS / 'admin_system.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
 
     async def registration_js(request):
         return web.FileResponse(ASSETS / 'admin_registration.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
@@ -303,6 +318,9 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     app.on_cleanup.append(close_moysklad)
     app.router.add_get('/', page)
     app.router.add_get('/registrations', registration_page)
+    app.router.add_get('/system', system_page)
+    app.router.add_get('/api/system/status', system_data)
+    app.router.add_get('/admin_system.js', system_js)
     app.router.add_get('/admin_registration.js', registration_js)
     app.router.add_get('/supply-requests', supply_page)
     app.router.add_get('/admin_supply.js', admin_supply_js)

@@ -139,6 +139,7 @@ class Service:
     failures: int = 0
     retry_at: float = 0
     last_exit: int | None = None
+    started_at: str | None = None
 
 
 def pump(service: Service, runtime: Path) -> None:
@@ -165,6 +166,7 @@ def start(service: Service, *, root: Path = ROOT, runtime: Path = RUNTIME,
                                            errors='replace', bufsize=1,
                                            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0,
                                            start_new_session=os.name != 'nt')
+        service.started_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
         log = logger('supervisor', runtime)
         try:
             log.info('%s запущен, PID %s', service.name, service.process.pid)
@@ -344,8 +346,9 @@ def write_status(services: list[Service], jobs: dict, runtime: Path) -> None:
         'phase': 'running' if any(s.process is not None and s.process.poll() is None for s in services) else 'stopped',
         'services': {s.name: {'running': s.process is not None and s.process.poll() is None,
                               'pid': s.process.pid if s.process and s.process.poll() is None else None,
-                              'last_exit': s.last_exit, 'restarts': s.failures} for s in services},
-        'jobs': {name: {'last_success': value['last_success'], 'last_result': value['last_result']}
+                              'last_exit': s.last_exit, 'restarts': s.failures, 'started_at': s.started_at} for s in services},
+        'jobs': {name: {'last_success': value['last_success'], 'last_result': value['last_result'],
+                        'running': value['future'] is not None, 'interval_hours': value['hours']}
                  for name, value in jobs.items()},
     }
     save_status(runtime, payload)
@@ -386,6 +389,10 @@ def supervise(actor: int, *, interval: int, catalog_hours: int, backup_hours: in
                 for _ in range(30):
                     write_bootstrap_status(runtime, 'Ожидание повторной попытки подготовки')
                     time.sleep(2)
+            # Успешный bootstrap уже выполнил синхронизацию каталога.
+            jobs['catalog']['last_success'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            jobs['catalog']['last_result'] = 'OK'
+            jobs['catalog']['next'] = time.monotonic() + catalog_hours * 3600
             print('[LOCAL] Сервисы тестового бота; остановка Ctrl+C.', flush=True)
             while True:
                 now = time.monotonic()

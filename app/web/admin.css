@@ -117,3 +117,25 @@ button:disabled { opacity: .55; cursor: default; }
 #reg-message.error, #reg-detail-message.error, #reg-cp-message.error { color: #a12722; }
 #reg-detail-body .detail-history { max-height: 260px; overflow: auto; }
 @media (max-width: 440px) { .admin-dialog { padding: 16px; } .counterparty-search { flex-wrap: wrap; } .counterparty-search label { flex-basis: 100%; } }
+
+.system-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+#system-message { color: var(--muted); font-size: .88rem; }
+#system-content { display: grid; gap: 16px; }
+.system-panel { padding: 18px; border: 1px solid var(--border); background: white; border-radius: 12px; }
+.system-panel h2 { margin-bottom: 12px; }
+.system-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 12px; }
+.system-card { min-width: 0; border: 1px solid var(--border); border-radius: 10px; padding: 15px; background: #fff; }
+.system-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; justify-content: space-between; margin-bottom: 8px; }
+.system-card h3 { font-size: .96rem; margin: 0; }
+.system-card p { margin: 5px 0; color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
+.system-pill { border-radius: 99px; font-size: .75rem; font-weight: 650; padding: 4px 9px; background: #edf1f3; color: #52616a; }
+.system-pill.ok { background: #dcf4e9; color: #126a43; }
+.system-pill.warning { background: #fff0cf; color: #805100; }
+.system-pill.error { background: #fce1df; color: #a12722; }
+.system-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 9px; margin: 12px 0; }
+.system-metrics > div { background: #f4f8f8; padding: 12px; border-radius: 8px; }
+.system-metrics strong { display: block; font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.system-metrics small { color: var(--muted); display: block; font-size: .8rem; }
+.system-work { display: flex; gap: 12px; flex-wrap: wrap; }
+.system-work a { color: #08605c; font-weight: 650; }
+@media (max-width: 440px) { .system-heading { flex-direction: column; } .system-panel { padding: 12px; } }

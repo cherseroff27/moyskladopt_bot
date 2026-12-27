@@ -87,7 +87,8 @@ async def sync_once(channel: int | None, limit: int, query: str | None = None) -
     )[:limit]
     print(f"[IMAGES] Каталог: {len(ids)}; в этом цикле: {len(selected)}; "
           f"Telegram: {'приватный канал' if channel is not None else 'канал не настроен'}", flush=True)
-    counts = {"downloaded": 0, "empty": 0, "unchanged": 0, "uploaded": 0, "errors": 0}
+    counts = {"catalog_count": len(ids), "selected_count": len(selected),
+              "downloaded": 0, "empty": 0, "unchanged": 0, "uploaded": 0, "errors": 0}
     async with Bot(settings.bot_token) as bot:
         if channel is not None:
             try:
@@ -181,18 +182,29 @@ def main(argv=None) -> int:
             print(f"[IMAGES] Настройки безопасны; канал: {'настроен' if channel else 'не настроен'}; "
                   "сеть и БД не запрашивались")
             return 0
+        reporter = None
         if args.loop:
+            from app.core.runtime_status import CycleReporter
+            reporter = CycleReporter("images", args.interval_minutes)
             print("[IMAGES] Начало загрузки через 90 с после запуска склада", flush=True)
             time.sleep(90)
         while True:
             started = time.monotonic()
+            if reporter:
+                reporter.begin()
             try:
                 counts = asyncio.run(sync_once(channel, args.limit, args.query.strip() if args.query else None))
+                if reporter:
+                    reporter.finish("partial" if counts["errors"] else "ok", counts)
             except ImageChannelError as exc:
+                if reporter:
+                    reporter.finish("error")
                 print(f"[IMAGES] Цикл не завершён: {exc}", file=sys.stderr, flush=True)
                 if args.once:
                     return 1
             except Exception as exc:
+                if reporter:
+                    reporter.finish("error")
                 print(f"[IMAGES] Цикл не завершён: {type(exc).__name__}", file=sys.stderr, flush=True)
                 if args.once:
                     return 1

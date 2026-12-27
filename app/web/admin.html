@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin_supply.js" defer></script>
   <script src="/admin_registration.js" defer></script>
+  <script src="/admin_system.js" defer></script>
   <!-- CLASSIFICATION_ASSETS -->
   <script src="/admin.js" defer></script>
 </head>
@@ -31,6 +32,7 @@
         <a id="classification-nav" class="nav-link" href="/classification">Классификация товаров</a>
         <a id="supply-nav" class="nav-link" href="/supply-requests" hidden>Заявки на поставку</a>
         <a id="registration-nav" class="nav-link" href="/registrations" hidden>Регистрация клиентов</a>
+        <a id="system-nav" class="nav-link" href="/system" hidden>Состояние системы</a>
       </nav>
       <section id="overview" class="content" aria-labelledby="overview-title">
         <div class="heading">
@@ -61,13 +63,14 @@
           </div>
           <span class="arrow" aria-hidden="true">→</span>
         </a>
-        <section id="planned" class="planned" hidden>
-          <h2>Следующие разделы</h2>
-          <ul>
-            <li>Состояние системы</li>
-          </ul>
-          <p>Эти разделы ещё не подключены.</p>
-        </section>
+        <a id="system-module" class="module" href="/system" hidden>
+          <div class="module-icon" aria-hidden="true">◉</div>
+          <div class="module-info">
+            <h2>Состояние системы</h2>
+            <p>Службы, актуальность остатков, очередь уведомлений и резервные копии.</p>
+          </div>
+          <span class="arrow" aria-hidden="true">→</span>
+        </a>
         <p id="workspace-message" role="status" aria-live="polite"></p>
       </section>
       <!-- CLASSIFICATION_SECTION -->
@@ -101,6 +104,40 @@
         <nav class="supply-pager" aria-label="Страницы заявок">
           <button type="button" id="supply-prev">← Назад</button><span id="supply-page"></span><button type="button" id="supply-next">Далее →</button>
         </nav>
+      </section>
+      <section id="system-section" class="content" aria-labelledby="system-title" hidden>
+        <div class="heading system-heading">
+          <div><h1 id="system-title">Состояние системы</h1>
+          <p>Диагностика по фактическим результатам работы сервисов.</p></div>
+          <button id="system-refresh" type="button">Обновить</button>
+        </div>
+        <p id="system-message" role="status" aria-live="polite">Загрузка…</p>
+        <div id="system-content" hidden>
+          <div id="system-summary" class="system-grid" aria-label="Общее состояние"></div>
+          <section class="system-panel">
+            <h2>Остатки и МойСклад</h2>
+            <div id="system-warehouses" class="system-grid"></div>
+            <p class="muted">Снимок старше 30 минут считается устаревшим. Отдельная сетевая проверка МойСклад не выполняется.</p>
+          </section>
+          <section class="system-panel">
+            <h2>Фоновые службы</h2>
+            <p id="system-runtime" class="muted"></p>
+            <div id="system-services" class="system-grid"></div>
+            <p class="muted">Запущенный процесс не гарантирует доступность Telegram или внешнего API.</p>
+          </section>
+          <section class="system-panel">
+            <h2>Уведомления Telegram</h2>
+            <div id="system-notifications"></div>
+          </section>
+          <section class="system-panel">
+            <h2>Плановые задачи</h2>
+            <div id="system-jobs" class="system-grid"></div>
+          </section>
+          <section class="system-panel">
+            <h2>Рабочий каталог и задачи сотрудников</h2>
+            <div id="system-catalog"></div>
+          </section>
+        </div>
       </section>
       <section id="registration-section" class="content" aria-labelledby="registration-title" hidden>
         <div class="heading">

@@ -222,15 +222,20 @@ def cli(argv: list[str] | None = None) -> int:
                 run_cycle()
                 print("[WORKER] Полный цикл выполнен.")
                 return 0
+            from app.core.runtime_status import CycleReporter
+            reporter = CycleReporter("stock", args.interval_minutes)
             counter = 0
             while True:
                 counter += 1
                 start = time.monotonic()
+                reporter.begin()
                 print(f"[WORKER] Цикл #{counter} — {datetime.now(timezone.utc).isoformat(timespec='seconds')}", flush=True)
                 try:
                     run_cycle()
+                    reporter.finish("ok")
                     print(f"[WORKER] Цикл #{counter} успешно завершён.", flush=True)
                 except WorkerError as exc:
+                    reporter.finish("error")
                     # Fail closed: никакой подготовки и отправки после ошибки синхронизации.
                     print(f"[WORKER] Ошибка цикла #{counter}: {exc}", file=sys.stderr, flush=True)
                 elapsed = time.monotonic() - start

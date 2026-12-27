@@ -163,6 +163,18 @@ class WorkerOrchestrationTests(unittest.TestCase):
             worker.cli(["--once"])
         self.assertEqual(e.exception.code, 2)
 
+class WorkerTelemetryTests(unittest.TestCase):
+    def test_loop_reports_error_and_success_without_changing_send_flow(self):
+        from unittest.mock import MagicMock
+        reporter = MagicMock()
+        with patch.object(worker, "validate_settings", return_value=frozenset({1})), \
+                patch("app.core.runtime_status.CycleReporter", return_value=reporter), \
+                patch.object(worker, "run_cycle", side_effect=[worker.WorkerError("private"), None]), \
+                patch.object(worker.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+            self.assertEqual(worker.cli(["--loop", "--enable-test-send"]), 0)
+        self.assertEqual(reporter.begin.call_count, 2)
+        self.assertEqual([x.args for x in reporter.finish.call_args_list], [("error",), ("ok",)])
+
 
 if __name__ == "__main__":
     unittest.main()

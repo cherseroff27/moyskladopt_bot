@@ -39,3 +39,15 @@ class ImageSyncConfigTests(unittest.TestCase):
                 f"BOT_TOKEN={TEST}\nTELEGRAM_MEDIA_CHAT_ID=1642569912\n")
             with self.assertRaisesRegex(RuntimeError, "приватного канала"):
                 sync.configure()
+
+    def test_loop_reports_partial_result_and_exception_without_credentials(self):
+        from unittest.mock import MagicMock
+        reporter = MagicMock()
+        stats = {"errors": 2, "published": 1}
+        with patch.object(sync, "configure", return_value=None), \
+                patch("app.core.runtime_status.CycleReporter", return_value=reporter), \
+                patch.object(sync, "sync_once", AsyncMock(side_effect=[stats, RuntimeError("private")])), \
+                patch.object(sync.time, "sleep", side_effect=[None, None, KeyboardInterrupt]):
+            self.assertEqual(sync.main(["--loop"]), 0)
+        self.assertEqual(reporter.begin.call_count, 2)
+        self.assertEqual([x.args for x in reporter.finish.call_args_list], [("partial", stats), ("error",)])
