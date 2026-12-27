@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Кабинет ЕЦЗ</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="ЕЦЗ — главная"><span class="brand-mark">ЕЦЗ</span><span>Кабинет сотрудников</span></a>
+    <div id="account" class="account" hidden>
+      <div><strong id="identity"></strong><small id="role"></small></div>
+      <button id="logout" type="button">Выйти</button>
+    </div>
+  </header>
+  <main>
+    <section id="login" class="login-panel" aria-labelledby="login-title">
+      <h1 id="login-title">Вход в кабинет</h1>
+      <p id="login-message" role="status" aria-live="polite">Проверяем сессию…</p>
+      <div id="telegram-login"></div>
+      <button type="button" id="retry" hidden>Повторить проверку</button>
+    </section>
+    <div id="workspace" class="layout" hidden>
+      <nav class="navigation" aria-label="Разделы кабинета">
+        <a class="nav-link current" href="/" aria-current="page">Обзор</a>
+        <a class="nav-link" href="/classification">Классификация товаров</a>
+      </nav>
+      <section class="content" aria-labelledby="overview-title">
+        <div class="heading">
+          <h1 id="overview-title">Рабочий кабинет</h1>
+          <p>Выберите раздел для работы с ботом ЕЦЗ.</p>
+        </div>
+        <a class="module" href="/classification">
+          <div class="module-icon" aria-hidden="true">▦</div>
+          <div class="module-info">
+            <h2>Классификация товаров</h2>
+            <p>Распределение товаров по видам бизнеса, очередь и история изменений.</p>
+          </div>
+          <span class="arrow" aria-hidden="true">→</span>
+        </a>
+        <section id="planned" class="planned" hidden>
+          <h2>Следующие разделы</h2>
+          <ul>
+            <li>Заявки на поставку</li>
+            <li>Регистрация клиентов</li>
+            <li>Состояние системы</li>
+          </ul>
+          <p>Эти разделы ещё не подключены.</p>
+        </section>
+        <p id="workspace-message" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

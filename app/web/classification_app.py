@@ -1,46 +1,96 @@
-"""HTTP API и статика интерфейса C2; доступ к БД только через проверенного сотрудника."""
+"""Общий кабинет ЕЦЗ и HTTP API ручной классификации."""
 from dataclasses import asdict
 from pathlib import Path
 import json
+import re
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from app.core.config import settings
 from app.core.security import is_admin
 from app.db.database import async_session_factory
 from app.services import product_classification_service as service
-from app.web.classification_auth import Sessions, verify_init_data
+from app.web.classification_auth import Sessions, verify_init_data, verify_login_widget
 
 ASSETS = Path(__file__).parent
 
 
-def build_app(*, sessions: Sessions | None = None, token: str | None = None) -> web.Application:
+def build_app(*, sessions: Sessions | None = None, token: str | None = None,
+              public_origin: str | None = None, widget_username: str | None = None) -> web.Application:
+    """public_origin задаётся сервером, а не берётся из заголовков прокси."""
     sessions = sessions or Sessions()
+    if public_origin is not None:
+        parsed = urlsplit(public_origin)
+        if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                or parsed.port not in (None, 443) or parsed.path not in ('', '/')
+                or parsed.query or parsed.fragment or not re.fullmatch(r'[a-zA-Z0-9.-]+', parsed.hostname)
+                or '.' not in parsed.hostname or parsed.hostname.endswith('.localhost')):
+            raise ValueError('Для админки требуется внешний HTTPS origin')
+        public_origin = f'https://{parsed.netloc.lower()}'
+        if not token:
+            raise ValueError('Для публичной админки требуется токен бота')
+    if widget_username is not None and (not public_origin or not re.fullmatch(r'[A-Za-z0-9_]{5,32}', widget_username)):
+        raise ValueError('Для Telegram Login Widget нужны HTTPS origin и имя бота')
+
+    csp = ("default-src 'self'; script-src 'self' https://telegram.org; "
+           "style-src 'self'; connect-src 'self' https://oauth.telegram.org; "
+           "frame-src https://oauth.telegram.org; img-src 'self' data:; "
+           "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 
     @web.middleware
     async def errors(request, handler):
         try:
-            return await handler(request)
+            response = await handler(request)
         except service.ClassificationConflict as exc:
-            return web.json_response({'error': str(exc), 'conflict': True}, status=409)
+            response = web.json_response({'error': str(exc), 'conflict': True}, status=409)
         except PermissionError as exc:
-            return web.json_response({'error': str(exc)}, status=403)
+            response = web.json_response({'error': str(exc)}, status=403)
         except (ValueError, json.JSONDecodeError) as exc:
-            return web.json_response({'error': str(exc)}, status=400)
+            response = web.json_response({'error': str(exc)}, status=400)
+
+        response.headers.setdefault('Cache-Control', 'no-store')
+        response.headers.setdefault('Referrer-Policy', 'no-referrer')
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+        return response
 
     app = web.Application(middlewares=[errors], client_max_size=16 * 1024)
 
     def actor(request):
         return sessions.get(request.cookies.get('ecz_classify'))
 
+    def same_origin(request):
+        expected = public_origin or f'{request.scheme}://{request.host}'
+        if request.headers.get('Origin') != expected:
+            raise PermissionError('Неверный источник запроса')
+
+    def profile(identity):
+        admin = is_admin(identity)
+        return {'actor': identity, 'role': 'administrator' if admin else 'classifier', 'can_reset': admin}
+
     def cookie(response, session, request):
         response.set_cookie('ecz_classify', session, max_age=8 * 3600,
-                            httponly=True, secure=request.secure, samesite='Strict', path='/')
+                            httponly=True, secure=bool(public_origin) or request.secure, samesite='Strict', path='/')
         return response
 
+    def html_asset(name):
+        return web.FileResponse(ASSETS / name, headers={'Cache-Control': 'no-store',
+                                                       'Content-Security-Policy': csp})
+
     async def page(request):
-        return web.FileResponse(ASSETS / 'classification.html', headers={'Cache-Control': 'no-store',
-                                                                           'Content-Security-Policy': "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"})
+        return html_asset('admin.html')
+
+    async def classification_page(request):
+        return html_asset('classification.html')
+
+    async def admin_js(request):
+        return web.FileResponse(ASSETS / 'admin.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
+
+    async def admin_css(request):
+        return web.FileResponse(ASSETS / 'admin.css', headers={'Content-Type': 'text/css; charset=utf-8'})
+
+    async def login_config(request):
+        return web.json_response({'telegram': bool(token), 'widget_username': widget_username,
+                                  'local': public_origin is None})
 
     async def js(request):
         return web.FileResponse(ASSETS / 'classification.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
@@ -51,24 +101,43 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None) -> 
     async def local_login(request):
         # Одноразовый тикет существует только при запуске на loopback и не принимает ID из запроса.
         candidate = request.query.get('ticket', '')
-        if not sessions.local_ticket or not candidate or request.remote not in {'127.0.0.1', '::1'}:
+        if public_origin or not sessions.local_ticket or not candidate or request.remote not in {'127.0.0.1', '::1'}:
             raise PermissionError('Локальный вход недоступен')
         import hmac
-        if not hmac.compare_digest(candidate, sessions.local_ticket):
+        if not hmac.compare_digest(candidate.encode(), sessions.local_ticket.encode()):
             raise PermissionError('Неверная ссылка входа')
         sessions.local_ticket = None
         return cookie(web.HTTPFound('/'), sessions.issue(app['local_actor']), request)
 
     async def telegram_login(request):
+        same_origin(request)
         data = await request.json()
         if not isinstance(data, dict):
             raise ValueError('Некорректный запрос')
         user = verify_init_data(data.get('init_data'), token or '')
-        return cookie(web.json_response({'actor': user}), sessions.issue(user), request)
+        return cookie(web.json_response(profile(user)), sessions.issue(user), request)
+
+    async def widget_login(request):
+        same_origin(request)
+        if not widget_username:
+            raise PermissionError('Вход через виджет не настроен')
+        data = await request.json()
+        user = verify_login_widget(data, token or '')
+        session = sessions.issue(user, widget_proof=data['hash'])
+        return cookie(web.json_response(profile(user)), session, request)
+
+    async def logout(request):
+        same_origin(request)
+        sessions.revoke(request.cookies.get('ecz_classify'))
+        response = web.json_response({'ok': True})
+        response.set_cookie('ecz_classify', '', path='/', max_age=0,
+                            expires='Thu, 01 Jan 1970 00:00:00 GMT',
+                            secure=bool(public_origin) or request.secure, httponly=True, samesite='Strict')
+        return response
 
     async def me(request):
         identity = actor(request)
-        return web.json_response({'actor': identity, 'can_reset': is_admin(identity)})
+        return web.json_response(profile(identity))
 
     async def businesses(request):
         identity = actor(request)
@@ -118,9 +187,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None) -> 
 
     async def save(request):
         identity = actor(request)
-        origin = request.headers.get('Origin')
-        if origin != f'{request.scheme}://{request.host}':
-            raise PermissionError('Неверный источник запроса')
+        same_origin(request)
         payload = await request.json()
         if not isinstance(payload, dict) or set(payload) != {'status', 'version', 'business_codes', 'note'}:
             raise ValueError('Некорректная форма товара')
@@ -138,8 +205,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None) -> 
     async def reset_all(request):
         identity = actor(request)
         service.require_global_reset_admin(identity)
-        if request.headers.get('Origin') != f'{request.scheme}://{request.host}':
-            raise PermissionError('Неверный источник запроса')
+        same_origin(request)
         payload = await request.json()
         if not isinstance(payload, dict) or set(payload) != {'confirmation', 'expected_changed'} or payload['confirmation'] != 'СБРОСИТЬ ВСЁ':
             raise ValueError('Для сброса требуется подтверждение')
@@ -149,6 +215,12 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None) -> 
         return web.json_response(result)
 
     app.router.add_get('/', page)
+    app.router.add_get('/classification', classification_page)
+    app.router.add_get('/admin.js', admin_js)
+    app.router.add_get('/admin.css', admin_css)
+    app.router.add_get('/api/login-config', login_config)
+    app.router.add_post('/api/login-widget', widget_login)
+    app.router.add_post('/api/logout', logout)
     app.router.add_get('/classification.js', js)
     app.router.add_get('/classification.css', css)
     app.router.add_get('/dev-login', local_login)

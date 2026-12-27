@@ -1,4 +1,4 @@
-"""Локальный интерфейс C2 на 127.0.0.1. Инструкции запуска предоставляются в чате."""
+"""Локальный кабинет ЕЦЗ на 127.0.0.1. Инструкции запуска предоставляются в чате."""
 import argparse
 import asyncio
 import secrets
@@ -8,7 +8,6 @@ from urllib.parse import quote
 async def main():
     from aiohttp import web
     from sqlalchemy import text
-    from app.core.config import settings
     from app.db.database import engine
     from app.db.safety import assert_test_database, TEST_DB_NAME
     from app.db.schema_audit import inspect_schema
@@ -26,7 +25,7 @@ async def main():
     require_classification_admin(actor)
     sessions = Sessions()
     sessions.local_ticket = secrets.token_urlsafe(32)
-    app = build_app(sessions=sessions, token=settings.bot_token)
+    app = build_app(sessions=sessions)
     app['local_actor'] = actor
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
