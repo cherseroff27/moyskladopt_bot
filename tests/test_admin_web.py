@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import make_mocked_request
 
-from app.web.classification_app import build_app
+from app.web.classification_app import ASSETS, build_app
 from app.web.classification_auth import Sessions, verify_login_widget
 
 ORIGIN = "https://admin.example.test"
@@ -158,3 +158,34 @@ class AdminWebTests(unittest.IsolatedAsyncioTestCase):
                              ("GET", "/api/reset-preview"), ("POST", "/api/reset-all")]:
             response = await self.request(app, method, path, origin="http://admin.example.test", data={})
             self.assertEqual(response.status, 403)
+
+    async def test_classification_page_requires_live_session(self):
+        sessions = Sessions()
+        app = build_app(sessions=sessions)
+        blocked = await self.request(app, "GET", "/classification")
+        self.assertEqual(blocked.status, 302)
+        self.assertEqual(blocked.headers["Location"], "/")
+        self.assertEqual(blocked.headers["Cache-Control"], "no-store")
+        with patch("app.web.classification_auth.require_classification_admin"):
+            token = sessions.issue(7001)
+            page = await self.request(app, "GET", "/classification", cookie=token)
+            self.assertEqual(page.status, 200)
+            self.assertIn("Разметка товаров", page.text)
+            sessions.revoke(token)
+            blocked = await self.request(app, "GET", "/classification", cookie=token)
+            self.assertEqual(blocked.status, 302)
+            self.assertEqual(blocked.headers["Location"], "/")
+
+    async def test_page_assets_have_content_fingerprints(self):
+        sessions = Sessions()
+        app = build_app(sessions=sessions)
+        with patch("app.web.classification_auth.require_classification_admin"):
+            token = sessions.issue(7001)
+            for path, stem in [("/", "admin"), ("/classification", "classification")]:
+                page = await self.request(app, "GET", path, cookie=token)
+                self.assertEqual(page.status, 200)
+                self.assertEqual(page.headers["Cache-Control"], "no-store")
+                for suffix in ("css", "js"):
+                    asset = f"{stem}.{suffix}"
+                    version = hashlib.sha256((ASSETS / asset).read_bytes()).hexdigest()[:16]
+                    self.assertIn(f'"/{asset}?v={version}"', page.text)

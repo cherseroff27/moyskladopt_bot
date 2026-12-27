@@ -1,6 +1,7 @@
 """Общий кабинет ЕЦЗ и HTTP API ручной классификации."""
 from dataclasses import asdict
 from pathlib import Path
+import hashlib
 import json
 import re
 from urllib.parse import urlsplit
@@ -73,13 +74,25 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         return response
 
     def html_asset(name):
-        return web.FileResponse(ASSETS / name, headers={'Cache-Control': 'no-store',
-                                                       'Content-Security-Policy': csp})
+        # Старый браузерный кеш JS/CSS не должен переживать обновление приложения.
+        # Версия вычисляется по содержимому, без ручной правки HTML при каждом релизе.
+        html = (ASSETS / name).read_text(encoding='utf-8')
+        for suffix in ('css', 'js'):
+            asset = f'{Path(name).stem}.{suffix}'
+            version = hashlib.sha256((ASSETS / asset).read_bytes()).hexdigest()[:16]
+            html = html.replace(f'"/{asset}"', f'"/{asset}?v={version}"')
+        return web.Response(text=html, content_type='text/html', headers={
+            'Cache-Control': 'no-store', 'Content-Security-Policy': csp,
+        })
 
     async def page(request):
         return html_asset('admin.html')
 
     async def classification_page(request):
+        try:
+            actor(request)
+        except PermissionError:
+            return web.HTTPFound('/')
         return html_asset('classification.html')
 
     async def admin_js(request):

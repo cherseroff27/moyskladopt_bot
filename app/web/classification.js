@@ -22,3 +22,6 @@ async function resetAll(){if(!mayLeave())return;const button=$('reset-all');butt
 document.addEventListener('DOMContentLoaded',()=>{$('reset-all').addEventListener('click',resetAll);});
 
 window.addEventListener('beforeunload',event=>{if(dirty()){event.preventDefault();event.returnValue='';}});
+
+// При возврате через историю браузера заново проверяем живую сессию.
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

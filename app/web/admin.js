@@ -131,3 +131,6 @@ $('logout').addEventListener('click', async () => {
 });
 $('retry').addEventListener('click', initialize);
 initialize();
+
+// При возврате через историю браузера заново проверяем живую сессию.
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
