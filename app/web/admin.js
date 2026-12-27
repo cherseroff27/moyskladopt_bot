@@ -32,20 +32,24 @@ function showAccount(profile) {
   $('registration-module').hidden = !admin;
   const supply = location.pathname === '/supply-requests';
   const registration = location.pathname === '/registrations';
+  const classification = location.pathname === '/classification';
   if ((supply || registration) && !admin) { location.replace('/'); return; }
-  $('overview').hidden = supply || registration;
+  $('overview').hidden = supply || registration || classification;
   $('supply-section').hidden = !supply;
   $('registration-section').hidden = !registration;
-  if (supply || registration) {
-    document.title = (supply ? 'Заявки на поставку' : 'Регистрация клиентов') + ' · ЕЦЗ';
+  if ($('classification-section')) $('classification-section').hidden = !classification;
+  $('workspace').classList.toggle('classification-layout', classification);
+  if (supply || registration || classification) {
+    document.title = (supply ? 'Заявки на поставку' : registration ? 'Регистрация клиентов' : 'Классификация товаров') + ' · ЕЦЗ';
     const currentLink = document.querySelector('.nav-link.current');
     currentLink.classList.remove('current');
     currentLink.removeAttribute('aria-current');
-    const nextLink = $(supply ? 'supply-nav' : 'registration-nav');
+    const nextLink = $(supply ? 'supply-nav' : registration ? 'registration-nav' : 'classification-nav');
     nextLink.classList.add('current');
     nextLink.setAttribute('aria-current', 'page');
     if (supply) window.ESupply.start();
-    else window.ERegistration.start();
+    else if (registration) window.ERegistration.start();
+    else window.EClassification.start(profile);
   }
   $('login').hidden = true;
   $('account').hidden = false;
@@ -138,15 +142,17 @@ async function initialize() {
 }
 
 $('logout').addEventListener('click', async () => {
+  if (location.pathname === '/classification' && !window.EClassification.mayLeave()) return;
   $('logout').disabled = true;
   try {
     await api('/api/logout', {});
+    window.EClassification?.discard();
     $('telegram-login').replaceChildren();
     if (location.pathname !== '/') { location.replace('/'); return; }
     showLogin('Вы вышли из кабинета.');
     $('retry').hidden = false;
   } catch {
-    $(location.pathname === '/supply-requests' ? 'supply-message' : location.pathname === '/registrations' ? 'reg-message' : 'workspace-message').textContent = 'Не удалось завершить сессию. Повторите выход.';
+    $(location.pathname === '/supply-requests' ? 'supply-message' : location.pathname === '/registrations' ? 'reg-message' : location.pathname === '/classification' ? 'message' : 'workspace-message').textContent = 'Не удалось завершить сессию. Повторите выход.';
   } finally {
     $('logout').disabled = false;
   }

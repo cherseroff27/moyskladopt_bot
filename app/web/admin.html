@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin_supply.js" defer></script>
   <script src="/admin_registration.js" defer></script>
+  <!-- CLASSIFICATION_ASSETS -->
   <script src="/admin.js" defer></script>
 </head>
 <body>
@@ -27,7 +28,7 @@
     <div id="workspace" class="layout" hidden>
       <nav class="navigation" aria-label="Разделы кабинета">
         <a class="nav-link current" href="/" aria-current="page">Обзор</a>
-        <a class="nav-link" href="/classification">Классификация товаров</a>
+        <a id="classification-nav" class="nav-link" href="/classification">Классификация товаров</a>
         <a id="supply-nav" class="nav-link" href="/supply-requests" hidden>Заявки на поставку</a>
         <a id="registration-nav" class="nav-link" href="/registrations" hidden>Регистрация клиентов</a>
       </nav>
@@ -69,6 +70,7 @@
         </section>
         <p id="workspace-message" role="status" aria-live="polite"></p>
       </section>
+      <!-- CLASSIFICATION_SECTION -->
       <section id="supply-section" class="content" aria-labelledby="supply-title" hidden>
         <div class="heading">
           <h1 id="supply-title">Заявки на поставку</h1>

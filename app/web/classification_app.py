@@ -82,13 +82,19 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
                             httponly=True, secure=bool(public_origin) or request.secure, samesite='Strict', path='/')
         return response
 
-    def html_asset(name):
+    def html_asset(name, *, classification=False):
         # Старый браузерный кеш JS/CSS не должен переживать обновление приложения.
         # Версия вычисляется по содержимому, без ручной правки HTML при каждом релизе.
         html = (ASSETS / name).read_text(encoding='utf-8')
         assets = [f'{Path(name).stem}.{suffix}' for suffix in ('css', 'js')]
         if name == 'admin.html':
             assets.extend(('admin_supply.js', 'admin_registration.js'))
+            if classification:
+                html = html.replace('<!-- CLASSIFICATION_SECTION -->', (ASSETS / 'classification.html').read_text(encoding='utf-8'))
+                html = html.replace('<!-- CLASSIFICATION_ASSETS -->',
+                                    '<link rel="stylesheet" href="/classification.css">\n'
+                                    '<script src="/classification.js" defer></script>')
+                assets.extend(('classification.css', 'classification.js'))
         for asset in assets:
             version = hashlib.sha256((ASSETS / asset).read_bytes()).hexdigest()[:16]
             html = html.replace(f'"/{asset}"', f'"/{asset}?v={version}"')
@@ -124,7 +130,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
             actor(request)
         except PermissionError:
             return web.HTTPFound('/')
-        return html_asset('classification.html')
+        return html_asset('admin.html', classification=True)
 
     async def admin_js(request):
         return web.FileResponse(ASSETS / 'admin.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
@@ -187,6 +193,11 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         identity = actor(request)
         async with async_session_factory() as session:
             return web.json_response(await service.list_business_types(session, identity))
+
+    async def classification_summary(request):
+        identity = actor(request)
+        async with async_session_factory() as session:
+            return web.json_response(await service.classification_summary(session, identity))
 
     async def queue(request):
         identity = actor(request)
@@ -297,6 +308,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     app.router.add_post('/api/login', telegram_login)
     app.router.add_get('/api/me', me)
     app.router.add_get('/api/businesses', businesses)
+    app.router.add_get('/api/classification/summary', classification_summary)
     app.router.add_get('/api/queue', queue)
     app.router.add_get('/api/items/{item_id}', item)
     app.router.add_get('/api/items/{item_id}/history', history)

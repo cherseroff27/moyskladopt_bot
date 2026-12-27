@@ -170,6 +170,24 @@ async def get_classification(session: AsyncSession, actor_id: int, item_id: str)
     return await _get(session, _uuid(item_id))
 
 
+def _working_catalog_conditions():
+    """Один и тот же рабочий ассортимент для очереди и счётчиков."""
+    return [Product.in_catalog.is_(True), Product.is_working.is_(True), Product.archived.is_(False)]
+
+
+async def classification_summary(session: AsyncSession, actor_id: int) -> dict:
+    require_classification_admin(actor_id)
+    rows = (await session.execute(
+        select(State.status, func.count()).select_from(Product)
+        .join(State, State.item_id == Product.item_id)
+        .where(*_working_catalog_conditions()).group_by(State.status)
+    )).all()
+    counts = dict.fromkeys(sorted(STATUSES), 0)
+    for status, count in rows:
+        counts[status] = count
+    return {"total": sum(counts.values()), "counts": counts}
+
+
 async def list_classifications(session: AsyncSession, actor_id: int, *, status: str | None = 'new',
                                query: str | None = None, limit: int = 20, offset: int = 0):
     require_classification_admin(actor_id)
@@ -177,7 +195,7 @@ async def list_classifications(session: AsyncSession, actor_id: int, *, status: 
         raise ValueError("Неизвестный статус классификации")
     if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= 100000:
         raise ValueError("Недопустимые параметры страницы")
-    conditions = [Product.in_catalog.is_(True), Product.is_working.is_(True), Product.archived.is_(False)]
+    conditions = _working_catalog_conditions()
     if status is not None:
         conditions.append(State.status == status)
     if query is not None:
