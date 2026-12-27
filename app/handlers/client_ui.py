@@ -53,6 +53,7 @@ from app.ui.client import (
     app_link_rows, main_keyboard, navigation_keyboard,
 )
 from app.ui.formatting import format_msk, format_quantity
+from app.ui.product_prices import product_price_lines
 
 router = Router()
 # 30 минут — временный защитный порог интерфейса, а не SLA МойСклад.
@@ -374,7 +375,7 @@ def render_item_card(card, *, business_page: int | None = None,
     lines = [f"📦 <b>{_safe(card.name)}</b>"]
     if card.article:
         lines.append(f"Артикул: <code>{_safe(card.article)}</code>")
-    lines.extend(["", "<b>Наличие по складам:</b>"])
+    lines.extend(["", *product_price_lines(card.prices), "", "<b>Наличие по складам:</b>"])
     if business_page is None and not from_alert:
         freshness, fresh = _freshness(card.sync_states)
         for code in WAREHOUSE_CODES:

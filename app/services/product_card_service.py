@@ -1,6 +1,7 @@
-"""Снимок карточки: права клиента, локальные остатки, подписки и фото."""
+"""Снимок карточки: права клиента, локальные остатки, подписки, фото и цены."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -10,6 +11,7 @@ from sqlalchemy import select, text
 
 from app.db.database import async_session_factory
 from app.integrations.moysklad.product_images import ProductImage, get_product_image
+from app.integrations.moysklad.product_prices import ProductPrices, get_product_prices
 from app.integrations.product_image_store import known_empty, read_image, save_image
 from app.models.stock import StockItem
 from app.models.stock_subscription import StockSubscription
@@ -40,6 +42,7 @@ class ProductCard:
     product: CatalogItem | None
     warehouse_snapshots: dict[str, datetime]
     image: ProductImage | None = None
+    prices: ProductPrices | None = None
 
 
 async def load_product_card(telegram_id: int, item_id: str, *, detailed_stock: bool = False,
@@ -69,7 +72,13 @@ async def load_product_card(telegram_id: int, item_id: str, *, detailed_stock: b
             StockSubscription.client_id == client.id, StockSubscription.moysklad_id == item_id,
         ))).all())
 
-    # Сеть не держит соединение/транзакцию PostgreSQL; доступ проверен до запроса фото.
+    # Фото и цены запрашиваются параллельно, после проверки прав и закрытия БД.
+    image, prices = await asyncio.gather(_load_card_image(item_id, include_image), get_product_prices(item_id))
+    return ProductCard(item_id, name, article, subscribed, ready, values, unit, states,
+                       product, stamps, image, prices)
+
+
+async def _load_card_image(item_id: str, include_image: bool) -> ProductImage | None:
     image = read_image(item_id) if include_image else None
     if include_image and image is None and not known_empty(item_id):
         image = await get_product_image(item_id)
@@ -78,5 +87,4 @@ async def load_product_card(telegram_id: int, item_id: str, *, detailed_stock: b
                 save_image(item_id, image)
             except (OSError, ValueError) as exc:
                 logging.warning("Локальное фото не записано: товар=%s; ошибка=%s", item_id, type(exc).__name__)
-    return ProductCard(item_id, name, article, subscribed, ready, values, unit, states,
-                       product, stamps, image)
+    return image

@@ -44,6 +44,7 @@ class CardServiceTests(unittest.IsolatedAsyncioTestCase):
             ("get_unit_labels", AsyncMock(return_value={ITEM_ID: "кг"})),
             ("get_warehouse_quantities", AsyncMock()),
             ("get_product_image", AsyncMock(return_value=None)),
+            ("get_product_prices", AsyncMock(return_value=service.ProductPrices())),
             ("read_image", MagicMock(return_value=None)),
             ("known_empty", MagicMock(return_value=False)),
             ("save_image", MagicMock()),
@@ -57,6 +58,11 @@ class CardServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.closed)
             return "photo"
 
+        async def prices(item_id):
+            self.assertTrue(self.closed)
+            return service.ProductPrices(Decimal("120"), Decimal("100"), "₽")
+
+        service.get_product_prices.side_effect = prices
         service.get_product_image.side_effect = photo
         card = await service.load_product_card(123, ITEM_ID, detailed_stock=True)
         self.assertIn("REPEATABLE READ READ ONLY", str(self.session.execute.await_args.args[0]))
@@ -66,6 +72,9 @@ class CardServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card.product, "product")
         self.assertEqual(card.subscribed, frozenset({"sample"}))
         self.assertEqual(card.image, "photo")
+        self.assertEqual(card.prices.sale, Decimal("120"))
+        self.assertEqual(card.prices.site, Decimal("100"))
+        service.get_product_prices.assert_awaited_once_with(ITEM_ID)
         service.get_warehouse_quantities.assert_not_awaited()
 
     async def test_deleted_photo_does_not_reload_stale_memory_cache(self):
@@ -84,6 +93,7 @@ class CardServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(card.snapshot_ready)
         self.assertEqual(card.quantities, {})
         self.assertEqual(card.unit, "кг")
+        service.get_product_prices.assert_awaited_once_with(ITEM_ID)
         service.get_warehouse_quantities.assert_not_awaited()
         service.get_product_image.assert_not_awaited()
 
@@ -93,23 +103,29 @@ class CardServiceTests(unittest.IsolatedAsyncioTestCase):
             await service.load_product_card(123, ITEM_ID)
         self.session.scalar.assert_not_awaited()
         service.get_product_image.assert_not_awaited()
+        service.get_product_prices.assert_not_awaited()
         service.require_active_client.side_effect = None
         self.session.scalar.return_value = None
         with self.assertRaisesRegex(ValueError, "больше не найден"):
             await service.load_product_card(123, ITEM_ID)
         service.get_product_image.assert_not_awaited()
+        service.get_product_prices.assert_not_awaited()
 
     async def test_bad_id_is_rejected_before_session_or_image(self):
         with self.assertRaises(ValueError):
             await service.load_product_card(123, "bad")
         self.factory.assert_not_called()
         service.get_product_image.assert_not_awaited()
+        service.get_product_prices.assert_not_awaited()
 
 
 @database_test
 class CardDatabaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         assert_test_database(engine)
+        price_mock = patch.object(service, "get_product_prices", AsyncMock(return_value=service.ProductPrices()))
+        price_mock.start()
+        self.addCleanup(price_mock.stop)
         self.item_id = str(uuid4())
         self.telegram_id = 7_000_000_000_000 + uuid4().int % 1_000_000_000_000
         self.now = datetime.now(timezone.utc)

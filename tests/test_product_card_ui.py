@@ -1,5 +1,6 @@
 """Контракт карточки и переходов: поиск, подборка, уведомление, фото и текст."""
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from aiogram.types import InlineKeyboardMarkup
 
 from app.handlers import client_ui as ui
 from app.integrations.moysklad.product_images import ProductImage
+from app.integrations.moysklad.product_prices import ProductPrices
 from app.services.product_card_service import ProductCard, WarehouseSnapshot
 from app.services.purchase_profile_service import CatalogItem
 from app.ui import product_card as view
@@ -81,6 +83,28 @@ class CardRenderingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"ux:{prefix}:sample:{ITEM_ID}{suffix}", callbacks)
                 self.assertEqual([c for c in callbacks if c in ("ux:back", "ux:business:3")], [back] if back else [])
                 self.assertIn("8 Марта, 8 — 3,5 кг", text)
+
+    async def test_prices_render_in_every_card_route(self):
+        data = replace(card(), prices=ProductPrices(Decimal("1234.50"), Decimal("1100"), "₽"))
+        for kwargs in ({}, {"business_page": 2}, {"from_alert": True}, {"refresh": True}):
+            with self.subTest(kwargs=kwargs):
+                _, text, _ = await self.render(data, **kwargs)
+                self.assertIn("Цена продажи:</b> 1 234,50 ₽", text)
+                self.assertIn("Цена САЙТ ЕЦЗ:</b> 1 100 ₽", text)
+
+    async def test_prices_missing_equal_or_higher_are_not_shown_as_discount(self):
+        for prices in (None, ProductPrices(), ProductPrices(available=False),
+                       ProductPrices(Decimal(100), Decimal(100), "₽"),
+                       ProductPrices(Decimal(100), Decimal(101), "₽"),
+                       ProductPrices(Decimal(100), Decimal(0), "₽")):
+            with self.subTest(prices=prices):
+                _, text, _ = await self.render(replace(card(), prices=prices))
+                self.assertIn("Цена продажи:", text)
+                self.assertNotIn("Цена САЙТ ЕЦЗ:", text)
+        _, text, _ = await self.render(replace(card(), prices=ProductPrices()))
+        self.assertIn("не указана", text)
+        _, text, _ = await self.render()
+        self.assertIn("временно недоступна", text)
 
     async def test_missing_snapshot_does_not_claim_no_stock(self):
         _, text, _ = await self.render(card(ready=False))
