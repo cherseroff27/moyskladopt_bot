@@ -69,13 +69,15 @@ class UnitScan:
     uoms: int
 
 
-async def fetch_unit_labels() -> UnitScan:
+async def fetch_unit_labels(*, fetcher=None) -> UnitScan:
     """Никаких POST: читаем справочники единиц, товаров, комплектов и модификаций.
 
     Для модификации без собственной uom используем uom родительского товара,
     но только если связь с родителем явно присутствует в ответе API.
     """
-    uom_rows = await fetch_pages(UOM_PATH)
+    # Local callers retain the original fetcher. Production supplies its bounded GET-only client.
+    fetcher = fetch_pages if fetcher is None else fetcher
+    uom_rows = await fetcher(UOM_PATH)
     uoms: dict[str, str] = {}
     for row in uom_rows:
         unit_id = _uuid(row.get("id"))
@@ -85,9 +87,9 @@ async def fetch_unit_labels() -> UnitScan:
     if not uoms:
         raise ValueError("МойСклад не вернул распознаваемых единиц измерения")
 
-    product_rows = await fetch_pages(PRODUCT_PATH)
-    bundle_rows = await fetch_pages(BUNDLE_PATH)
-    variant_rows = await fetch_pages(VARIANT_PATH)
+    product_rows = await fetcher(PRODUCT_PATH)
+    bundle_rows = await fetcher(BUNDLE_PATH)
+    variant_rows = await fetcher(VARIANT_PATH)
     labels: dict[str, str] = {}
     parent_uom: dict[str, str] = {}
     for row in product_rows:

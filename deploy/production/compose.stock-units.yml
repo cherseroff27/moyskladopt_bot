@@ -1,0 +1,47 @@
+# Dedicated unit-label reader/writer. No Telegram, stock refresh, or sender.
+services:
+  stock-units:
+    profiles: ["stock-units"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_PRODUCTION_MODE: runtime
+      ECZ_STOCK_UNITS_MODE: units-only
+      ECZ_STOCK_UNITS_ACTIVATION: ${ECZ_STOCK_UNITS_ACTIVATION:-disabled}
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+      BOT_TOKEN: ""
+      ADMIN_TELEGRAM_IDS: ""
+      CLASSIFICATION_STAFF_IDS: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    networks:
+      - backend
+      - units_egress
+    depends_on:
+      ecz-postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 0.75
+    restart: unless-stopped
+    stop_grace_period: 12m
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_stock_units"]
+    command: ["loop", "--confirm", "sync-product-units", "--interval-hours", "6"]
+networks:
+  units_egress:
+    driver: bridge
