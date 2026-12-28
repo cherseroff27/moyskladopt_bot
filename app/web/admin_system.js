@@ -88,6 +88,27 @@ window.ESystem = (() => {
       } else if (row.name === 'stock' || row.name === 'images') lines.push('Результат цикла ещё не получен');
       services.append(card(serviceNames[row.name] || 'Служба', row.status, lines));
     }
+    const images = byId('system-images');
+    if (images) {
+      const photo = data.production_images;
+      byId('system-images-panel').hidden = !photo;
+      images.replaceChildren();
+      if (photo) {
+        const c = photo.counts;
+        images.append(card('Фото товаров', photo.status, [
+          'Последний завершённый цикл: ' + date(photo.finished_at),
+          photo.stale ? 'Состояние устарело' : 'Данные из сохранённого отчёта image-worker',
+          'Состояние процесса не проверяется.'
+        ]));
+        if (c) {
+          metrics(images, [['Каталог',c.catalog],['Проверено',c.known],['С фото',c.with_photos],
+            ['Без фото',c.empty],['Ещё не проверено',c.waiting],['Опубликовано',c.published],
+            ['Ожидают публикации',c.pending],['Отсутствуют файлы',c.missing_files]]);
+          images.append(node('p','Объём: ' + (c.bytes / 1048576).toFixed(1) + ' МиБ из ' +
+            (c.quota / 1048576).toFixed(0) + ' МиБ','muted'));
+        }
+      }
+    }
     const jobs = byId('system-jobs');
     jobs.replaceChildren();
     for (const row of runtime.jobs) jobs.append(card(row.name === 'backup' ? 'Резервная копия и проверка восстановления' : 'Обновление каталога',

@@ -9,6 +9,7 @@ import io
 import re
 
 from app.core.config import settings
+from app.services import production_image_reader
 from app.integrations.product_image_store import image_digest, thumbnail_publication
 
 
@@ -35,6 +36,8 @@ def thumbnail_base(raw: str | None) -> str | None:
 
 
 def thumbnail_url(item_id: str) -> str | None:
+    if production_image_reader.enabled():
+        return production_image_reader.published_thumbnail_url(item_id)
     base = thumbnail_base(settings.product_thumbnail_base_url)
     if not base:
         return None

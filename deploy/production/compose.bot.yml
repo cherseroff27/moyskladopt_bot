@@ -52,6 +52,8 @@ services:
       PRODUCT_THUMBNAIL_MODE: remote
     depends_on: *db_dependency
     networks: *bot_networks
+    volumes:
+      - image_cache_readonly:/var/lib/ecz-images:ro
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -68,3 +70,8 @@ services:
 networks:
   bot_egress:
     driver: bridge
+
+volumes:
+  image_cache_readonly:
+    external: true
+    name: ${ECZ_IMAGE_CACHE_VOLUME:-ecz_bot_production_image_cache}

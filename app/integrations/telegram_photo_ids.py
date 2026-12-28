@@ -1,5 +1,6 @@
 """Bot-scoped Telegram photo IDs captured after an existing product card is sent."""
 from collections import OrderedDict
+from app.services import production_image_reader
 from app.integrations.product_image_store import (
     forget_photo_id, has_image_record, photo_id, remember_photo_id,
 )
@@ -9,6 +10,8 @@ _photos: OrderedDict[str, str] = OrderedDict()
 
 
 def remember_photo(item_id: str, message) -> None:
+    if production_image_reader.enabled():
+        return None
     photos = getattr(message, "photo", None)
     if not photos:
         return
@@ -26,12 +29,16 @@ def remember_photo(item_id: str, message) -> None:
 
 
 def get_photo_id(item_id: str) -> str | None:
+    if production_image_reader.enabled():
+        return None
     if has_image_record(item_id):
         return photo_id(item_id)
     return _photos.get(item_id)
 
 
 def forget_photos(item_ids) -> None:
+    if production_image_reader.enabled():
+        return None
     for item_id in item_ids:
         _photos.pop(item_id, None)
         try:

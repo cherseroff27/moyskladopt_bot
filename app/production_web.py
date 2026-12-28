@@ -33,7 +33,7 @@ def create_app(token):
     check_assets(ASSETS)
     return build_app(token=token, public_origin=PUBLIC_ORIGIN,
                      widget_username=BOT_USERNAME, external_reads_enabled=False,
-                     client_actions_enabled=False)
+                     client_actions_enabled=False, production_images=True)
 
 
 async def verify_http():
@@ -52,6 +52,8 @@ async def verify_http():
                 ("GET", "/", 200),
                 ("GET", "/api/login-config", 200),
                 ("GET", "/api/me", 403),
+                ("GET", "/api/items/00000000-0000-0000-0000-000000000001/photo", 403),
+                ("GET", "/api/items/00000000-0000-0000-0000-000000000001/photos/" + "a" * 64, 403),
                 ("GET", "/classification", 302),
                 ("GET", "/supply-requests", 302),
                 ("GET", "/registrations", 302),

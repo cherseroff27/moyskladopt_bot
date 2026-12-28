@@ -77,6 +77,28 @@ class CardServiceTests(unittest.IsolatedAsyncioTestCase):
         service.get_product_prices.assert_awaited_once_with(ITEM_ID)
         service.get_warehouse_quantities.assert_not_awaited()
 
+    async def test_production_reader_never_falls_back_to_external_image(self):
+        reader = service.production_image_reader
+        with patch.object(reader, "enabled", return_value=True), \
+                patch.object(reader, "telegram_photo", return_value=None) as photo:
+            self.assertIsNone(await service._load_card_image(ITEM_ID, True))
+            photo.assert_called_once_with(ITEM_ID)
+            self.assertIsNone(await service._load_card_image(ITEM_ID, False))
+            self.assertEqual(photo.call_count, 1)
+        service.get_product_image.assert_not_awaited()
+        service.read_image.assert_not_called()
+        service.save_image.assert_not_called()
+
+    async def test_production_card_uses_cached_bytes(self):
+        reader = service.production_image_reader
+        photo = reader.Photo(b"jpeg", "product.jpg", "a" * 64)
+        with patch.object(reader, "enabled", return_value=True), \
+                patch.object(reader, "telegram_photo", return_value=photo):
+            result = await service._load_card_image(ITEM_ID, True)
+        self.assertEqual(result.content, photo.content)
+        self.assertEqual(result.filename, photo.filename)
+        service.get_product_image.assert_not_awaited()
+
     async def test_deleted_photo_does_not_reload_stale_memory_cache(self):
         service.known_empty.return_value = True
         card = await service.load_product_card(123, ITEM_ID, detailed_stock=True)

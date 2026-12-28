@@ -15,6 +15,7 @@ from aiohttp import web
 from app.core.security import is_admin
 from app.db.database import async_session_factory
 from app.services import product_classification_service as service
+from app.services import production_image_reader
 from app.web.classification_auth import Sessions, verify_init_data, verify_login_widget
 from app.web.supply_requests_api import install_supply_routes
 from app.web.registrations_api import install_registration_routes
@@ -26,7 +27,8 @@ WIDGET_STATE_COOKIE = "__Host-ecz-login-state"
 
 def build_app(*, sessions: Sessions | None = None, token: str | None = None,
               public_origin: str | None = None, widget_username: str | None = None,
-              external_reads_enabled: bool = True, client_actions_enabled: bool = True) -> web.Application:
+              external_reads_enabled: bool = True, client_actions_enabled: bool = True,
+              production_images: bool = False) -> web.Application:
     """public_origin задаётся сервером, а не берётся из заголовков прокси."""
     sessions = sessions or Sessions()
     if public_origin is not None:
@@ -154,7 +156,10 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
 
     async def system_data(request):
         identity = require_admin(request)
-        return web.json_response(await system_snapshot(identity, local=public_origin is None))
+        result = await system_snapshot(identity, local=public_origin is None)
+        if production_images:
+            result["production_images"] = await asyncio.to_thread(production_image_reader.status_snapshot)
+        return web.json_response(result)
 
     async def system_js(request):
         return web.FileResponse(ASSETS / 'admin_system.js', headers={'Content-Type': 'text/javascript; charset=utf-8'})
@@ -317,7 +322,10 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         identity = actor(request)
         async with async_session_factory() as session:
             row = await service.get_classification(session, identity, request.match_info['item_id'])
-            return web.json_response(asdict(row), dumps=lambda value: json.dumps(value, default=str, ensure_ascii=False))
+        result = asdict(row)
+        if production_images and row.in_catalog and row.is_working and not row.archived:
+            result["photo_gallery"] = await asyncio.to_thread(production_image_reader.gallery_info, row.item_id)
+        return web.json_response(result, dumps=lambda value: json.dumps(value, default=str, ensure_ascii=False))
 
     async def history(request):
         identity = actor(request)
@@ -327,12 +335,21 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
 
     async def photo(request):
         identity = actor(request)
-        from app.integrations.moysklad.product_images import get_product_image
-        from app.integrations.product_image_store import known_empty, read_image, save_image
         async with async_session_factory() as session:
             item = await service.get_classification(session, identity, request.match_info['item_id'])
         if not (item.in_catalog and item.is_working and not item.archived):
             raise ValueError('Товар недоступен')
+        digest = request.match_info.get("digest")
+        if production_images:
+            image = await asyncio.to_thread(production_image_reader.read_original, item.item_id, digest)
+            if image is None:
+                raise web.HTTPNotFound()
+            return web.Response(body=image.content, content_type=image.content_type,
+                                headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        if digest is not None:
+            raise web.HTTPNotFound()
+        from app.integrations.moysklad.product_images import get_product_image
+        from app.integrations.product_image_store import known_empty, read_image, save_image
         image = read_image(item.item_id)
         if image is None and external_reads_enabled and not known_empty(item.item_id):
             image = await get_product_image(item.item_id)
@@ -445,6 +462,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     app.router.add_get('/api/items/{item_id}', item)
     app.router.add_get('/api/items/{item_id}/history', history)
     app.router.add_get('/api/items/{item_id}/photo', photo)
+    app.router.add_get('/api/items/{item_id}/photos/{digest}', photo)
     app.router.add_post('/api/items/{item_id}', save)
     app.router.add_post('/api/classification/batch', batch_save)
     app.router.add_get('/api/reset-preview', reset_preview)

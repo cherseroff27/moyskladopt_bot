@@ -111,11 +111,11 @@ def signed_init(token, actor=7001, extra=None):
 class WebHTTPTests(unittest.IsolatedAsyncioTestCase):
     TOKEN = "unit-only"
 
-    def app(self, sessions=None):
+    def app(self, sessions=None, *, production_images=False):
         from app.web.classification_app import build_app
         return build_app(sessions=sessions, token=self.TOKEN, public_origin=runtime.PUBLIC_ORIGIN,
                          widget_username=runtime.BOT_USERNAME, external_reads_enabled=False,
-                         client_actions_enabled=False)
+                         client_actions_enabled=False, production_images=production_images)
 
     async def request(self, app, method, path, *, host=runtime.PUBLIC_HOST,
                       origin=runtime.PUBLIC_ORIGIN, cookie=None, data=None, state_cookie=None):
@@ -258,3 +258,57 @@ class WebHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_classification_write_still_requires_session(self):
         response = await self.request(self.app(),"POST","/api/classification/batch",data={})
         self.assertEqual(response.status,403)
+
+
+    async def test_production_photo_routes_enforce_session_and_working_catalog(self):
+        from app.web.classification_auth import Sessions
+        from app.web import classification_app
+        from app.services import production_image_reader as reader
+        sessions = Sessions()
+        app = self.app(sessions, production_images=True)
+        item_id = "00000000-0000-4000-8000-000000000001"
+        digest = "a" * 64
+        path = f"/api/items/{item_id}/photos/{digest}"
+        item = SimpleNamespace(item_id=item_id, in_catalog=True, is_working=True, archived=False)
+        db = MagicMock()
+        db.return_value.__aenter__.return_value = MagicMock()
+        with patch("app.web.classification_auth.require_classification_admin"), \
+                patch.object(classification_app, "async_session_factory", db), \
+                patch.object(classification_app.service, "get_classification", AsyncMock(return_value=item)), \
+                patch.object(reader, "read_original", return_value=reader.Photo(b"webp", "product.webp", digest)) as photo:
+            cookie = sessions.issue(7001)
+            self.assertEqual((await self.request(app, "GET", path)).status, 403)
+            photo.assert_not_called()
+            response = await self.request(app, "GET", path, cookie=cookie)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.content_type, "image/webp")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.body, b"webp")
+            photo.assert_called_once_with(item_id, digest)
+            photo.return_value = None
+            self.assertEqual((await self.request(app, "GET", path, cookie=cookie)).status, 404)
+            photo.reset_mock()
+            item.archived = True
+            self.assertEqual((await self.request(app, "GET", path, cookie=cookie)).status, 400)
+            photo.assert_not_called()
+
+    async def test_production_image_status_only_for_admin(self):
+        from app.web.classification_auth import Sessions
+        from app.web import classification_app
+        from app.services import production_image_reader as reader
+        sessions = Sessions()
+        app = self.app(sessions, production_images=True)
+        data = {"status": "unknown", "counts": None, "finished_at": None}
+        with patch("app.web.classification_auth.require_classification_admin"), \
+                patch.object(classification_app, "is_admin", return_value=False) as admin, \
+                patch.object(classification_app, "system_snapshot", AsyncMock(return_value={})) as snapshot, \
+                patch.object(reader, "status_snapshot", return_value=data) as status:
+            cookie = sessions.issue(7001)
+            path = "/api/system/status"
+            self.assertEqual((await self.request(app, "GET", path, cookie=cookie)).status, 403)
+            status.assert_not_called()
+            snapshot.assert_not_awaited()
+            admin.return_value = True
+            response = await self.request(app, "GET", path, cookie=cookie)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.text)["production_images"], data)

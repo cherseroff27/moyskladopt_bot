@@ -26,6 +26,8 @@ services:
       web_egress:
       caddy_frontend:
         aliases: ["ecz-admin-web"]
+    volumes:
+      - image_cache_readonly:/var/lib/ecz-images:ro
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -54,3 +56,8 @@ networks:
   caddy_frontend:
     external: true
     name: ${ECZ_CADDY_NETWORK:-phoenix_service_production_frontend}
+
+volumes:
+  image_cache_readonly:
+    external: true
+    name: ${ECZ_IMAGE_CACHE_VOLUME:-ecz_bot_production_image_cache}

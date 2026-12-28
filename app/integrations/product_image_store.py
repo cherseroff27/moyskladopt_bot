@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from app.core.config import settings
+from app.services import production_image_reader
 from app.integrations.moysklad.product_images import ProductImage, MAX_IMAGE_BYTES
 
 ROOT = Path(__file__).resolve().parents[2] / "runtime" / "product_images"
@@ -122,12 +123,17 @@ def read_image(item_id: str) -> ProductImage | None:
 
 
 def gallery_count(item_id: str) -> int:
+    if production_image_reader.enabled():
+        return len(production_image_reader.gallery_info(item_id)["photos"])
     info = _read(item_id)
     rows = info.get("gallery")
     return len(rows) if isinstance(rows, list) else int(bool(info.get("image_file")))
 
 
 def read_gallery(item_id: str) -> tuple[ProductImage, ...]:
+    if production_image_reader.enabled():
+        return tuple(ProductImage(photo.content, photo.filename)
+                     for photo in production_image_reader.telegram_gallery(item_id))
     info = _read(item_id)
     rows = info.get("gallery")
     if not isinstance(rows, list):

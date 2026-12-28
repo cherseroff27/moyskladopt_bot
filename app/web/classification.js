@@ -62,14 +62,14 @@ window.EClassification = (() => {
     }
     return data;
   }
-  function picture(id, large = false) {
+  function picture(id, large = false, digest = null, message = 'Фото недоступно') {
     const image = document.createElement('img');
-    image.src = '/api/items/' + encodeURIComponent(id) + '/photo';
+    image.src = '/api/items/' + encodeURIComponent(id) + (digest ? '/photos/' + digest : '/photo');
     image.alt = ''; image.loading = large ? 'eager' : 'lazy'; image.draggable = false;
     image.onerror = () => {
       const placeholder=node('div',undefined,'placeholder');
       const glyph=visual('icon','ImageOff'); if(glyph) placeholder.append(glyph);
-      placeholder.append(node('span','Фото нет'));
+      placeholder.append(node('span',message));
       image.replaceWith(placeholder);
     };
     return image;
@@ -243,7 +243,27 @@ window.EClassification = (() => {
     meta.append(status,node('span','Версия '+item.version,'muted'));
     info.append(meta,node('h2',item.name),node('p',
       (item.group_path || 'Без группы') + (item.article ? ' · Артикул '+item.article : ''),'meta'));
-    area.append(picture(item.item_id,true),info);
+    const gallery = item.photo_gallery;
+    const photos = Array.isArray(gallery?.photos) ? gallery.photos.filter(x => /^[0-9a-f]{64}$/.test(x)) : [];
+    const emptyText = gallery?.state === 'empty' ? 'Фото нет' :
+      gallery?.state === 'pending' ? 'Фото ещё не загружено' : 'Фото недоступно';
+    area.append(picture(item.item_id,true,photos[0] || null,emptyText),info);
+    if (photos.length > 1) {
+      let index = 0;
+      const controls = node('div',undefined,'product-meta');
+      const prev = node('button','← Предыдущее'), next = node('button','Следующее →');
+      const count = node('span',undefined,'muted');
+      prev.type = next.type = 'button';
+      function show() {
+        area.firstChild.replaceWith(picture(item.item_id,true,photos[index]));
+        count.textContent = 'Фото ' + (index + 1) + ' из ' + photos.length;
+        prev.disabled = index === 0;
+        next.disabled = index === photos.length - 1;
+      }
+      prev.onclick = () => { if (index > 0) { index--; show(); } };
+      next.onclick = () => { if (index < photos.length - 1) { index++; show(); } };
+      controls.append(prev,count,next); info.append(controls); show();
+    }
     const log = $('history'); log.replaceChildren();
     if (!history.length) log.append(node('p','Правок ещё нет.','muted'));
     for (const entry of history) {

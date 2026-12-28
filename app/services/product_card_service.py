@@ -16,6 +16,7 @@ from app.integrations.product_image_store import known_empty, read_image, save_i
 from app.models.stock import StockItem
 from app.models.stock_subscription import StockSubscription
 from app.models.stock_warehouse import WarehouseStockSyncState
+from app.services import production_image_reader
 from app.services.purchase_profile_service import CatalogItem, load_catalog
 from app.services.stock_subscription_service import (
     get_warehouse_quantities, parse_stock_id, require_active_client, warehouse_snapshot_ready,
@@ -79,6 +80,11 @@ async def load_product_card(telegram_id: int, item_id: str, *, detailed_stock: b
 
 
 async def _load_card_image(item_id: str, include_image: bool) -> ProductImage | None:
+    if production_image_reader.enabled():
+        if not include_image:
+            return None
+        photo = await asyncio.to_thread(production_image_reader.telegram_photo, item_id)
+        return ProductImage(photo.content, photo.filename) if photo else None
     image = read_image(item_id) if include_image else None
     if include_image and image is None and not known_empty(item_id):
         image = await get_product_image(item_id)

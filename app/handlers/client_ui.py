@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import html
 import re
@@ -452,7 +454,7 @@ async def send_gallery(callback: CallbackQuery) -> None:
     try:
         item_id = parse_stock_id(callback.data.split(":", 2)[2])
         await _check_access(callback.from_user.id)
-        photos = read_gallery(item_id)
+        photos = await asyncio.to_thread(read_gallery, item_id)
         if not photos:
             await callback.answer("Фото недоступны", show_alert=True)
             return
