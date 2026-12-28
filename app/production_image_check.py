@@ -137,8 +137,14 @@ async def download_image(client, initial, token, hosts, *, resolve=public_dns):
         headers = {"Accept": "image/*", "Accept-Encoding": "identity"}
         if host == "api.moysklad.ru":
             api_download(url)
-            headers["Authorization"] = f"Bearer {token}"
+            # /download is mediated by the JSON API before returning media or a
+            # redirect. Use the same negotiation as the established image client.
+            headers = {"Authorization": f"Bearer {token}",
+                       "Accept": "application/json;charset=utf-8",
+                       "Accept-Encoding": "gzip"}
+            stage = "Скачивание через API МойСклад"
         else:
+            stage = "Скачивание из хранилища"
             if host not in hosts and not host.endswith(".moysklad.ru"):
                 raise ImageCheckError(f"Требуется подтверждение DNS-имени хранилища: {host}")
             await resolve(host)
@@ -151,7 +157,7 @@ async def download_image(client, initial, token, hosts, *, resolve=public_dns):
                 url = urljoin(url, location)
                 continue
             if response.status_code != 200:
-                raise ImageCheckError(f"Скачивание: HTTP {response.status_code}")
+                raise ImageCheckError(f"{stage}: HTTP {response.status_code}")
             length = response.headers.get("content-length")
             if length is not None and (not length.isascii() or not length.isdecimal()
                                        or len(length) > 10 or int(length) > MAX_BYTES):

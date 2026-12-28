@@ -128,6 +128,9 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         if r.url.path == COLLECTION:
             return httpx.Response(200, json=self.gallery)
         if str(r.url) == DOWNLOAD:
+            if (r.headers.get("Accept") != "application/json;charset=utf-8"
+                    or r.headers.get("Accept-Encoding") != "gzip"):
+                return httpx.Response(415)
             return httpx.Response(200, content=png())
         if str(r.url) == REMOTE:
             return httpx.Response(200, content=png())
@@ -193,7 +196,39 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.fetch({"cdn.example.org"}), png())
         self.assertEqual(self.requests[0].headers["Authorization"], f"Bearer {TOKEN}")
         self.assertNotIn("Authorization", self.requests[1].headers)
+        self.assertEqual(self.requests[0].headers["Accept"], "application/json;charset=utf-8")
+        self.assertEqual(self.requests[0].headers["Accept-Encoding"], "gzip")
+        self.assertEqual(self.requests[1].headers["Accept"], "image/*")
+        self.assertEqual(self.requests[1].headers["Accept-Encoding"], "identity")
         self.resolve.assert_awaited_once_with("cdn.example.org")
+
+    async def test_direct_download_negotiates_json_api(self):
+        self.assertEqual(await self.fetch(), png())
+        request = self.requests[0]
+        self.assertEqual(request.headers["Accept"], "application/json;charset=utf-8")
+        self.assertEqual(request.headers["Accept-Encoding"], "gzip")
+        self.assertEqual(request.headers["Authorization"], f"Bearer {TOKEN}")
+
+    async def test_api_http_error_has_stage_without_body(self):
+        self.override[DOWNLOAD] = httpx.Response(415, text="private-error-must-not-log")
+        with self.assertRaisesRegex(images.ImageCheckError, "через API МойСклад: HTTP 415") as error:
+            await self.fetch()
+        self.assertNotIn("private-error", str(error.exception))
+
+    async def test_storage_http_error_has_stage_without_body(self):
+        self.override[DOWNLOAD] = httpx.Response(302, headers={"Location": REMOTE})
+        self.override[REMOTE] = httpx.Response(415, text="private-error-must-not-log")
+        with self.assertRaisesRegex(images.ImageCheckError, "из хранилища: HTTP 415") as error:
+            await self.fetch({"cdn.example.org"})
+        self.assertNotIn("private-error", str(error.exception))
+        self.assertNotIn("signature", str(error.exception))
+
+    async def test_compressed_final_body_still_refused(self):
+        import gzip
+        self.override[DOWNLOAD] = httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, content=gzip.compress(png()))
+        with self.assertRaisesRegex(images.ImageCheckError, "кодирование"):
+            await self.fetch()
 
     async def test_private_redirect_refused(self):
         self.override[DOWNLOAD] = httpx.Response(302, headers={"Location": "https://127.0.0.1/x"})
