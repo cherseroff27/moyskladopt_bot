@@ -5,11 +5,12 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import settings
 from app.db.base import Base
+from app.db.production_safety import guard_migration_entry, guard_standalone_migration
 import app.models  # Регистрация моделей
 
 
@@ -31,6 +32,7 @@ target_metadata = Base.metadata
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
+    guard_standalone_migration(make_url(url))
 
     context.configure(
         url=url,
@@ -44,6 +46,7 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
+    guard_migration_entry(connection, config)
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
@@ -55,6 +58,7 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
+    guard_standalone_migration(make_url(config.get_main_option("sqlalchemy.url")))
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

@@ -3,6 +3,8 @@ import re
 from alembic import context, op
 import sqlalchemy as sa
 
+from app.db.production_safety import allows_bootstrap_migration
+
 revision = "20261204_01"
 down_revision = "20261203_01"
 branch_labels = None
@@ -78,7 +80,7 @@ def _guard():
     database = bind.scalar(sa.text("SELECT current_database()"))
     url = bind.engine.url
     if (not (database == "moyskladopt_bot_test_db" or re.fullmatch(r"moyskladopt_migration_[0-9a-f]{32}", database or ""))
-            or url.host not in {"localhost", "127.0.0.1", "::1"} or url.port != 55432):
+            or url.host not in {"localhost", "127.0.0.1", "::1"} or url.port != 55432) and not allows_bootstrap_migration(bind, context.config):
         raise RuntimeError("Classification migration is restricted to local test PostgreSQL on port 55432")
     return bind
 

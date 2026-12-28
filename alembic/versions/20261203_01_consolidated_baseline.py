@@ -11,6 +11,8 @@ import re
 from alembic import context, op
 import sqlalchemy as sa
 
+from app.db.production_safety import allows_bootstrap_migration
+
 revision = "20261203_01"
 down_revision = "20261102_03"
 branch_labels = None
@@ -447,7 +449,7 @@ def upgrade():
     allowed_database = database == "moyskladopt_bot_test_db" or bool(
         re.fullmatch(r"moyskladopt_migration_[0-9a-f]{32}", database)
     )
-    if not allowed_database or url.host not in {"localhost", "127.0.0.1", "::1"} or url.port != 55432:
+    if (not allowed_database or url.host not in {"localhost", "127.0.0.1", "::1"} or url.port != 55432) and not allows_bootstrap_migration(bind, context.config):
         raise RuntimeError("Baseline migration is restricted to local test PostgreSQL on port 55432")
     bind.execute(sa.text("SET LOCAL lock_timeout = '10s'"))
     metadata = baseline_metadata()

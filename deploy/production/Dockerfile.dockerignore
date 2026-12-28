@@ -1,0 +1,15 @@
+**
+!requirements-lock.txt
+!app/
+!app/**
+!alembic/
+!alembic/**
+!alembic.ini
+!run_production_database.py
+!run_production_catalog_export.py
+!run_schema_audit.py
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key
