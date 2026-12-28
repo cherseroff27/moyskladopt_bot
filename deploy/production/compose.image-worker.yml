@@ -1,0 +1,55 @@
+# D6.2: dedicated production image worker, no Telegram or DB writes.
+services:
+  image-worker:
+    profiles: ["image-worker"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_PRODUCTION_MODE: runtime
+      ECZ_IMAGE_WORKER_MODE: images-only
+      ECZ_IMAGE_WORKER_ACTIVATION: ${ECZ_IMAGE_WORKER_ACTIVATION:-disabled}
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+      ECZ_IMAGE_UPLOAD_TOKEN: ${ECZ_IMAGE_UPLOAD_TOKEN:-}
+      ECZ_IMAGE_STORAGE_HOSTS: ${ECZ_IMAGE_STORAGE_HOSTS:-}
+      ECZ_IMAGE_CACHE_MIB: ${ECZ_IMAGE_CACHE_MIB:-8192}
+      BOT_TOKEN: ""
+      ADMIN_TELEGRAM_IDS: ""
+      CLASSIFICATION_STAFF_IDS: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    networks:
+      - backend
+      - image_worker_egress
+    depends_on:
+      ecz-postgres:
+        condition: service_healthy
+    volumes:
+      - image_cache:/var/lib/ecz-images
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 160s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_image_worker"]
+    command: ["loop", "--confirm", "sync-product-images", "--limit", "40", "--interval-minutes", "3"]
+volumes:
+  image_cache:
+networks:
+  image_worker_egress:
+    driver: bridge
