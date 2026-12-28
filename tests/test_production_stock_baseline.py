@@ -1,5 +1,5 @@
 """D5.2: no real HTTP, database connections or external credentials."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
 import io
 import os
@@ -176,6 +176,190 @@ class PageTests(unittest.IsolatedAsyncioTestCase):
             200, json={"meta": {}, "rows": [aggregate()]})
         with self.assertRaisesRegex(stock.BaselineError, "размер отчёта"):
             await self.load()
+
+
+class ExternalReserveTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.requests = []
+        self.rows = {
+            ("all", "stock"): [],
+            ("all", "reserve"): [{"assortmentId": ITEM2, "reserve": 144000}],
+            ("bystore", "stock"): [],
+            ("bystore", "reserve"): [{"assortmentId": ITEM2, "storeId": OTHER, "reserve": 144000}],
+        }
+        self.product = stock.Product(ITEM2, "Fixture reserve-only product", Decimal(0), Decimal(144000))
+
+    def handle(self, request):
+        self.requests.append(request)
+        report = request.url.path.split("/")[-2]
+        kind = request.url.params["stockType"]
+        payload = self.rows[(report, kind)]
+        return payload if isinstance(payload, httpx.Response) else httpx.Response(200, json=payload)
+
+    async def confirm(self):
+        async with httpx.AsyncClient(base_url=stock.API, transport=httpx.MockTransport(self.handle),
+                                     trust_env=False, follow_redirects=False) as client:
+            return await stock.confirm_external_reserve(client, self.product)
+
+    async def test_observed_external_reserve_confirmed_with_four_filtered_gets(self):
+        self.assertTrue(await self.confirm())
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(
+            [(r.url.path.split("/")[-2], r.url.params["stockType"]) for r in self.requests],
+            [("all", "stock"), ("all", "reserve"), ("bystore", "stock"), ("bystore", "reserve")],
+        )
+        for request in self.requests:
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.params["filter"], f"assortmentId={ITEM2}")
+            self.assertEqual(request.url.host, "api.moysklad.ru")
+
+    async def test_explicit_zero_stock_and_zero_selected_reserve_are_allowed(self):
+        self.rows[("all", "stock")] = [{"assortmentId": ITEM2, "stock": 0}]
+        self.rows[("bystore", "stock")] = [{"assortmentId": ITEM2, "storeId": WAREHOUSE_IDS["main"], "stock": 0}]
+        self.rows[("bystore", "reserve")].append(
+            {"assortmentId": ITEM2, "storeId": WAREHOUSE_IDS["sample"], "reserve": 0})
+        self.assertTrue(await self.confirm())
+
+    async def test_physical_cancelling_balances_rejected(self):
+        self.rows[("bystore", "stock")] = [
+            {"assortmentId": ITEM2, "storeId": WAREHOUSE_IDS["main"], "stock": 5},
+            {"assortmentId": ITEM2, "storeId": OTHER, "stock": -5},
+        ]
+        with self.assertRaisesRegex(stock.BaselineError, "нулевой физический"):
+            await self.confirm()
+
+    async def test_nonzero_compact_aggregate_stock_rejected(self):
+        self.rows[("all", "stock")] = [{"assortmentId": ITEM2, "stock": 1}]
+        with self.assertRaisesRegex(stock.BaselineError, "нулевой физический"):
+            await self.confirm()
+
+    async def test_changed_aggregate_reserve_rejected(self):
+        self.rows[("all", "reserve")][0]["reserve"] = 143999
+        with self.assertRaisesRegex(stock.BaselineError, "Изменился общий резерв"):
+            await self.confirm()
+
+    async def test_incomplete_warehouse_reserve_rejected(self):
+        self.rows[("bystore", "reserve")][0]["reserve"] = 143999
+        with self.assertRaisesRegex(stock.BaselineError, "Сумма резервов"):
+            await self.confirm()
+
+    async def test_selected_warehouse_reserve_rejected(self):
+        for code in ("main", "sample"):
+            with self.subTest(code=code):
+                self.rows[("bystore", "reserve")][0]["storeId"] = WAREHOUSE_IDS[code]
+                with self.assertRaisesRegex(stock.BaselineError, "выбранном складе"):
+                    await self.confirm()
+
+    async def test_negative_reserve_cannot_cancel_other_reserve(self):
+        self.rows[("bystore", "reserve")] = [
+            {"assortmentId": ITEM2, "storeId": OTHER, "reserve": 144001},
+            {"assortmentId": ITEM2, "storeId": WAREHOUSE_IDS["main"], "reserve": -1},
+        ]
+        with self.assertRaisesRegex(stock.BaselineError, "Сумма резервов"):
+            await self.confirm()
+
+    async def test_unallocated_reserve_rejected(self):
+        self.rows[("bystore", "reserve")][0].pop("storeId")
+        with self.assertRaises(MoyskladCheckError):
+            await self.confirm()
+
+    async def test_duplicate_store_rejected(self):
+        self.rows[("bystore", "reserve")] *= 2
+        with self.assertRaisesRegex(stock.BaselineError, "повтор строки"):
+            await self.confirm()
+
+    async def test_other_product_in_response_not_ignored(self):
+        self.rows[("all", "reserve")].append({"assortmentId": ITEM, "reserve": 0})
+        with self.assertRaisesRegex(stock.BaselineError, "посторонняя"):
+            await self.confirm()
+
+    async def test_missing_value_rejected(self):
+        self.rows[("all", "reserve")][0].pop("reserve")
+        with self.assertRaisesRegex(stock.BaselineError, "неполная строка"):
+            await self.confirm()
+
+    async def test_compact_api_failure_aborts(self):
+        self.rows[("bystore", "reserve")] = httpx.Response(429, text=TOKEN)
+        with self.assertRaisesRegex(MoyskladCheckError, "HTTP 429") as result:
+            await self.confirm()
+        self.assertNotIn(TOKEN, str(result.exception))
+
+    async def test_missing_nonzero_physical_or_negative_reserve_not_probed(self):
+        check = AsyncMock(return_value=True)
+        for physical, reserved in ((1, 0), (-1, 1), (0, -1), (1, 1)):
+            with self.subTest(physical=physical, reserved=reserved):
+                with self.assertRaisesRegex(stock.BaselineError, "нет складской строки"):
+                    await stock.reconcile([aggregate(), aggregate(ITEM2, physical, reserved)],
+                                          [bystore()], AsyncMock(), check)
+        check.assert_not_awaited()
+
+    async def test_unrelated_matched_mismatch_still_rejected_before_probe(self):
+        check = AsyncMock(return_value=True)
+        with self.assertRaisesRegex(stock.BaselineError, "разные суммы stock/reserve=1"):
+            await stock.reconcile([aggregate(stock_value=8), aggregate(ITEM2, 0, 144000)],
+                                  [bystore()], AsyncMock(), check)
+        check.assert_not_awaited()
+
+    async def test_unbounded_candidates_refused_before_probe(self):
+        check = AsyncMock(return_value=True)
+        with patch.object(stock, "MAX_RESERVE_ONLY", 1):
+            with self.assertRaisesRegex(stock.BaselineError, "нет складской строки"):
+                await stock.reconcile([aggregate(), aggregate(ITEM2, 0, 144000), aggregate(OTHER, 0, 1)],
+                                      [bystore()], AsyncMock(), check)
+        check.assert_not_awaited()
+
+    async def test_unconfirmed_callback_rejected(self):
+        with self.assertRaisesRegex(stock.BaselineError, "не подтверждён"):
+            await stock.reconcile([aggregate(), aggregate(ITEM2, 0, 144000)],
+                                  [bystore()], AsyncMock(), AsyncMock(return_value=False))
+
+    async def test_full_fetch_retains_two_reserves_without_attributing_them_to_ecz(self):
+        reserves = {ITEM2: 144000, "00000000-0000-4000-8000-000000000004": 97200}
+        zero_id = "00000000-0000-4000-8000-000000000005"
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            path = request.url.path
+            for code, store_id in WAREHOUSE_IDS.items():
+                if path.endswith("/entity/store/" + store_id):
+                    return httpx.Response(200, json={
+                        "id": store_id, "name": EXPECTED_STORE_NAMES[code], "archived": False,
+                    })
+            if path.endswith("/current"):
+                id_ = request.url.params["filter"].split("=")[1]
+                kind = request.url.params["stockType"]
+                if kind == "stock":
+                    return httpx.Response(200, json=[])
+                value = {"assortmentId": id_, "reserve": reserves[id_]}
+                if "/bystore/" in path:
+                    value["storeId"] = OTHER
+                return httpx.Response(200, json=[value])
+            rows = ([aggregate(), *(aggregate(id_, 0, value) for id_, value in reserves.items()),
+                     aggregate(zero_id, 0, 0)] if path.endswith("/all") else [bystore()])
+            offset = int(request.url.params["offset"])
+            limit = int(request.url.params["limit"])
+            return httpx.Response(200, json={"meta": {"size": len(rows)}, "rows": rows[offset:offset+limit]})
+
+        async with httpx.AsyncClient(base_url=stock.API, transport=httpx.MockTransport(handler),
+                                     trust_env=False, follow_redirects=False) as client:
+            with patch.object(stock, "PAGE_SIZE", 2), redirect_stdout(io.StringIO()) as log:
+                snapshot = await stock.fetch_snapshot(client)
+                stock.describe(snapshot)
+
+        self.assertEqual(snapshot.aggregate_only_zero, 1)
+        self.assertEqual(snapshot.aggregate_only_external_reserve, 2)
+        self.assertEqual(len(snapshot.products), 4)
+        for product in snapshot.products:
+            if product.moysklad_id in reserves:
+                self.assertEqual(product.stock, Decimal(0))
+                self.assertEqual(product.reserve, Decimal(reserves[product.moysklad_id]))
+                self.assertEqual(product.free_on_hand, Decimal(0))
+        self.assertEqual({q.moysklad_id for q in snapshot.quantities}, {ITEM})
+        self.assertEqual(sum(r.url.path.endswith("/current") for r in requests), 8)
+        self.assertTrue(all(r.method == "GET" for r in requests))
+        self.assertIn("Общие остатки: 2/4", log.getvalue())
+        self.assertIn("подтверждены только резервы вне двух складов: 2", log.getvalue())
 
 
 class GuardTests(unittest.TestCase):

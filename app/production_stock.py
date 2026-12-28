@@ -22,6 +22,8 @@ PERMIT = "initialize-empty-stock"
 PAGE_SIZE = 200
 MAX_PAGES = 100
 MAX_EXTRA = 10
+MAX_RESERVE_ONLY = 10
+MAX_CURRENT_ROWS = 1000
 ZERO = Decimal(0)
 CODES = tuple(WAREHOUSE_IDS)
 FORBIDDEN = ("BOT_TOKEN", "ADMIN_TELEGRAM_IDS", "CLASSIFICATION_STAFF_IDS",
@@ -66,6 +68,7 @@ class Snapshot:
     reconciled: int
     aggregate_only_zero: int
     fetched_at_monotonic: float
+    aggregate_only_external_reserve: int = 0
 
 
 def validate_environment(action, confirmation=None, environ=None):
@@ -140,12 +143,72 @@ async def pages(client, path, label, params):
                 raise BaselineError(f"{label}: повтор UUID")
             seen.add(id_)
             rows.append(raw)
+        print(f"[STOCK BASELINE] {label}: {len(rows)}/{total}", flush=True)
         if len(rows) == total:
             return rows
     raise BaselineError(f"{label}: превышено количество страниц")
 
 
-async def reconcile(global_rows, bystore_rows, read_item):
+async def current_values(client, id_, kind, *, bystore):
+    """Filtered compact endpoint; validate every row, never ignore extra UUIDs."""
+    if kind not in {"stock", "reserve"}:
+        raise BaselineError("Неподдерживаемый тип краткого отчёта")
+    id_ = uid(id_)
+    report = "bystore" if bystore else "all"
+    label = f"Краткий отчёт {report}/{kind}"
+    payload = await get_json(
+        client, f"{ROOT}/report/stock/{report}/current", label,
+        params={"stockType": kind, "filter": f"assortmentId={id_}"},
+    )
+    if not isinstance(payload, list) or len(payload) > MAX_CURRENT_ROWS:
+        raise BaselineError(f"{label}: неверная структура")
+    values = {}
+    for raw in payload:
+        if not isinstance(raw, dict) or uid(raw.get("assortmentId")) != id_ or kind not in raw:
+            raise BaselineError(f"{label}: посторонняя или неполная строка")
+        if bystore:
+            # Unknown or unallocated reserve is NOT proof that the two ECZ stores
+            # have zero reserve. A concrete UUID is mandatory.
+            key = uid(raw.get("storeId"))
+        else:
+            if raw.get("storeId") is not None:
+                raise BaselineError(f"{label}: склад в общем отчёте")
+            key = None
+        if key in values:
+            raise BaselineError(f"{label}: повтор строки товара/склада")
+        values[key] = decimal_value(raw[kind])
+    return values
+
+
+async def confirm_external_reserve(client, product):
+    """Allow only the observed reserve-only, non-ECZ-store case.
+
+    The zero physical aggregate alone could hide cancelling signed balances.
+    Require absence of *any* nonzero physical row in the independent compact
+    by-store report, and positive reserves adding up exactly on external
+    stores. Empty stock results represent the observed zero-suppressed
+    compact API, corroborated by the detailed aggregate.
+    """
+    if product.stock != ZERO or product.reserve <= ZERO:
+        raise BaselineError("Не подходит для проверки резерва вне ЕЦЗ")
+    id_ = product.moysklad_id
+    all_stock = await current_values(client, id_, "stock", bystore=False)
+    all_reserve = await current_values(client, id_, "reserve", bystore=False)
+    by_stock = await current_values(client, id_, "stock", bystore=True)
+    by_reserve = await current_values(client, id_, "reserve", bystore=True)
+    if any(value != ZERO for value in all_stock.values()) or any(value != ZERO for value in by_stock.values()):
+        raise BaselineError("Краткий отчёт не подтвердил нулевой физический остаток")
+    if all_reserve.get(None, ZERO) != product.reserve:
+        raise BaselineError("Изменился общий резерв в кратком отчёте")
+    if (not by_reserve or any(value < ZERO for value in by_reserve.values())
+            or sum(by_reserve.values(), ZERO) != product.reserve):
+        raise BaselineError("Сумма резервов складов не подтверждена кратким отчётом")
+    if any(by_reserve.get(store_id, ZERO) != ZERO for store_id in WAREHOUSE_IDS.values()):
+        raise BaselineError("Обнаружен резерв на выбранном складе ЕЦЗ; исключение запрещено")
+    return True
+
+
+async def reconcile(global_rows, bystore_rows, read_item, verify_reserve=None):
     """All physical stores determine aggregate agreement, only chosen stores persist."""
     products = {}
     for raw in global_rows:
@@ -198,13 +261,25 @@ async def reconcile(global_rows, bystore_rows, read_item):
     if seen_codes != set(CODES):
         raise BaselineError("Нет ни одной строки одного из двух согласованных складов")
     only_global = set(products) - by_ids
-    missing_nonzero = sum(products[id_].stock != ZERO or products[id_].reserve != ZERO for id_ in only_global)
-    if nonzero_mismatches or missing_nonzero:
+    missing = [products[id_] for id_ in sorted(only_global)
+               if products[id_].stock != ZERO or products[id_].reserve != ZERO]
+    missing_nonzero = len(missing)
+    # No relaxation for arbitrary missing stock, negative reserve, any
+    # disagreement between matched rows, or an unbounded batch.
+    candidates = all(p.stock == ZERO and p.reserve > ZERO for p in missing)
+    if (nonzero_mismatches or
+            (missing and (verify_reserve is None or not candidates or missing_nonzero > MAX_RESERVE_ONLY))):
         raise BaselineError(
             f"Отчёты расходятся: разные суммы stock/reserve={nonzero_mismatches}; "
             f"нет складской строки при ненулевом общем остатке/резерве={missing_nonzero}. "
             "Снимок не сохранён; повторить после стабилизации остатков"
         )
+    if missing:
+        print(f"[STOCK BASELINE] Проверка резервов вне двух складов: 0/{missing_nonzero}", flush=True)
+        for index, product in enumerate(missing, 1):
+            if await verify_reserve(product) is not True:
+                raise BaselineError("Резерв вне двух складов не подтверждён")
+            print(f"[STOCK BASELINE] Проверка резервов вне двух складов: {index}/{missing_nonzero}", flush=True)
     if len(extras) > MAX_EXTRA:
         raise BaselineError(f"Слишком много товаров вне общего отчёта: {len(extras)}")
     for id_, raw in extras:
@@ -217,7 +292,8 @@ async def reconcile(global_rows, bystore_rows, read_item):
             raise BaselineError("Товар вне общего отчёта не подтверждён как действующий")
         products[id_] = product_fields(entity, id_, ZERO, ZERO)
     return Snapshot(tuple(products.values()), tuple(selected), len(global_rows), len(bystore_rows),
-                    len(extras), len(only_global), time.monotonic())
+                    len(extras), len(only_global) - missing_nonzero, time.monotonic(),
+                    aggregate_only_external_reserve=missing_nonzero)
 
 
 async def fetch_snapshot(client):
@@ -231,7 +307,10 @@ async def fetch_snapshot(client):
     async def read_item(kind, id_):
         return await get_json(client, f"{ROOT}/entity/{kind}/{id_}", "Карточка товара")
 
-    return await reconcile(global_rows, bystore_rows, read_item)
+    async def verify_reserve(product):
+        return await confirm_external_reserve(client, product)
+
+    return await reconcile(global_rows, bystore_rows, read_item, verify_reserve)
 
 
 async def load_snapshot(token):
@@ -247,7 +326,8 @@ async def load_snapshot(token):
 def describe(snapshot):
     print(f"[STOCK BASELINE] Общий отчёт: {snapshot.global_rows}; по складам: {snapshot.bystore_rows}; "
           f"подтверждено нулевых общих из складского: {snapshot.reconciled}; "
-          f"только в общем (stock=reserve=0): {snapshot.aggregate_only_zero}", flush=True)
+          f"только в общем (stock=reserve=0): {snapshot.aggregate_only_zero}; "
+          f"подтверждены только резервы вне двух складов: {snapshot.aggregate_only_external_reserve}", flush=True)
     print(f"[STOCK BASELINE] Товаров в согласованном снимке: {len(snapshot.products)}; "
           f"строк после разворота по двум складам: {2 * len(snapshot.products)}", flush=True)
     for code in CODES:
