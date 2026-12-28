@@ -1,0 +1,47 @@
+# D5.3: stock-only recurring worker, never starts Telegram or a sender.
+services:
+  stock-worker:
+    profiles: ["stock-worker"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_PRODUCTION_MODE: runtime
+      ECZ_STOCK_WORKER_MODE: stock-only
+      ECZ_STOCK_WORKER_ACTIVATION: ${ECZ_STOCK_WORKER_ACTIVATION:-disabled}
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+      BOT_TOKEN: ""
+      ADMIN_TELEGRAM_IDS: ""
+      CLASSIFICATION_STAFF_IDS: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    networks:
+      - backend
+      - stock_worker_egress
+    depends_on:
+      ecz-postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    restart: unless-stopped
+    stop_grace_period: 7m
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_stock_worker"]
+    command: ["loop", "--confirm", "refresh-confirmed-stock", "--interval-minutes", "10"]
+networks:
+  stock_worker_egress:
+    driver: bridge
