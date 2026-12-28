@@ -155,8 +155,8 @@ class StatusSourceTests(unittest.TestCase):
 
 
 class StatusApiTests(unittest.IsolatedAsyncioTestCase):
-    async def request(self, app, path, cookie=None):
-        headers = {"Host": "localhost"}
+    async def request(self, app, path, cookie=None, *, host="localhost"):
+        headers = {"Host": host}
         if cookie:
             headers["Cookie"] = f"ecz_classify={cookie}"
         req = make_mocked_request("GET", path, headers=headers, app=app)
@@ -192,7 +192,9 @@ class StatusApiTests(unittest.IsolatedAsyncioTestCase):
                 patch("app.web.classification_app.system_snapshot", AsyncMock(return_value={})) as load:
             sessions = Sessions()
             app = build_app(sessions=sessions, token="unit-test", public_origin="https://admin.example.test")
-            await self.request(app, "/api/system/status", sessions.issue(ACTOR))
+            response = await self.request(app, "/api/system/status", sessions.issue(ACTOR),
+                                          host="admin.example.test")
+            self.assertEqual(response.status, 200)
             load.assert_awaited_once_with(ACTOR, local=False)
 
     async def test_database_failure_does_not_expose_exception_or_fake_data(self):

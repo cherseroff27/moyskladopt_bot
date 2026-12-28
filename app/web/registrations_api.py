@@ -17,7 +17,8 @@ def external_error():
     return web.json_response({"error": "Не удалось получить данные МойСклад. Повторите позже."}, status=502)
 
 
-def install_registration_routes(app, *, require_admin, same_origin, notify=None):
+def install_registration_routes(app, *, require_admin, same_origin, notify=None,
+                                external_reads_enabled=True, decisions_enabled=True):
     async def listing(request):
         require_admin(request)
         page = read.decimal_id(request.query.get("page", "1"), maximum=10000)
@@ -34,11 +35,18 @@ def install_registration_routes(app, *, require_admin, same_origin, notify=None)
             result = await read.client_details(session, cid, admin)
         if result is None:
             return web.json_response({"error": "Клиент не найден"}, status=404)
+        # Match the UI's existing capability flags to the server's rollout gate.
+        if not decisions_enabled:
+            result = dict(result, can_approve=False, can_reject=False, can_revoke=False)
+        elif not external_reads_enabled:
+            result = dict(result, can_approve=False)
         return web.json_response(result)
 
     async def search(request):
         require_admin(request)
         same_origin(request)
+        if not external_reads_enabled:
+            return web.json_response({"error": "Подключение МойСклад ещё не включено."}, status=503)
         body = await request.json()
         if not isinstance(body, dict) or set(body) != {"query"} or not isinstance(body["query"], str):
             raise ValueError("Некорректный запрос поиска")
@@ -54,6 +62,8 @@ def install_registration_routes(app, *, require_admin, same_origin, notify=None)
 
     async def preview(request):
         require_admin(request)
+        if not external_reads_enabled:
+            return web.json_response({"error": "Подключение МойСклад ещё не включено."}, status=503)
         cid = str(UUID(request.match_info["counterparty_id"]))
         try:
             cp = await get_counterparty(cid)
@@ -67,6 +77,8 @@ def install_registration_routes(app, *, require_admin, same_origin, notify=None)
     async def decide(request):
         admin = require_admin(request)
         same_origin(request)
+        if not decisions_enabled:
+            return web.json_response({"error": "Обработка регистраций откроется после запуска рабочих служб."}, status=503)
         cid = read.decimal_id(request.match_info["client_id"])
         body = await request.json()
         if not isinstance(body, dict):
@@ -82,6 +94,8 @@ def install_registration_routes(app, *, require_admin, same_origin, notify=None)
         if not isinstance(comment, str) or not 10 <= len(comment.strip()) <= 1000:
             raise ValueError("Укажите основание от 10 до 1000 символов")
         if action == "approve":
+            if not external_reads_enabled:
+                return web.json_response({"error": "Подключение МойСклад ещё не включено."}, status=503)
             if not isinstance(body["counterparty_id"], str) or not isinstance(body["method"], str):
                 raise ValueError("Выберите контрагента и способ проверки")
             cp = str(UUID(body["counterparty_id"]))

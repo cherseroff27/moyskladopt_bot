@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import re
 import time
 from urllib.parse import parse_qsl
 
@@ -17,7 +18,10 @@ def verify_init_data(raw: str, bot_token: str, *, now: int | None = None) -> int
     except ValueError as exc:
         raise PermissionError("Недопустимые данные Telegram") from exc
     fields = dict(pairs)
-    if len(fields) != len(pairs) or "hash" not in fields or "auth_date" not in fields:
+    if (len(fields) != len(pairs) or "auth_date" not in fields
+            or not re.fullmatch(r"[a-f0-9]{64}", fields.get("hash", ""))
+            or any("\n" in key or "\r" in key or "\n" in value or "\r" in value
+                   for key, value in pairs)):
         raise PermissionError("Недопустимые данные Telegram")
     try:
         timestamp = int(fields["auth_date"])
@@ -25,6 +29,8 @@ def verify_init_data(raw: str, bot_token: str, *, now: int | None = None) -> int
         actor = user["id"]
     except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
         raise PermissionError("Нет данных сотрудника") from exc
+    if type(actor) is not int or not 0 < actor < 2**63:
+        raise PermissionError("Недопустимый ID сотрудника")
     current = int(time.time()) if now is None else now
     if not 0 <= current - timestamp <= 600:
         raise PermissionError("Время входа истекло")
@@ -70,15 +76,29 @@ class Sessions:
         self.active: dict[str, tuple[int, float]] = {}
         self.local_ticket: str | None = None
         self.used_widget_proofs: dict[str, float] = {}
+        self.used_init_proofs: dict[str, float] = {}
 
-    def issue(self, actor: int, *, widget_proof: str | None = None) -> str:
+    def issue(self, actor: int, *, widget_proof: str | None = None, init_proof: str | None = None) -> str:
         require_classification_admin(actor)
         now = time.time()
         self.active = {key: value for key, value in self.active.items() if value[1] > now}
         self.used_widget_proofs = {key: until for key, until in self.used_widget_proofs.items() if until > now}
+        self.used_init_proofs = {key: until for key, until in self.used_init_proofs.items() if until > now}
+        if len(self.active) >= 512:
+            raise PermissionError("Слишком много активных сессий; повторите позже")
+        if widget_proof is not None and init_proof is not None:
+            raise PermissionError("Некорректный способ входа")
+        if init_proof is not None:
+            if init_proof in self.used_init_proofs:
+                raise PermissionError("Эта подпись уже использована. Откройте Mini App заново.")
+            if len(self.used_init_proofs) >= 2048:
+                raise PermissionError("Слишком много попыток входа; повторите позже")
+            self.used_init_proofs[init_proof] = now + 601
         if widget_proof is not None:
             if widget_proof in self.used_widget_proofs:
                 raise PermissionError("Эта подпись уже использована. Войдите заново.")
+            if len(self.used_widget_proofs) >= 2048:
+                raise PermissionError("Слишком много попыток входа; повторите позже")
             self.used_widget_proofs[widget_proof] = now + 121
         token = secrets.token_urlsafe(32)
         self.active[token] = actor, time.time() + 8 * 3600
@@ -90,6 +110,7 @@ class Sessions:
     def get(self, token: str | None) -> int:
         value = self.active.get(token or "")
         if not value or value[1] <= time.time():
+            self.active.pop(token or "", None)
             raise PermissionError("Войдите через Telegram заново")
         require_classification_admin(value[0])
         return value[0]

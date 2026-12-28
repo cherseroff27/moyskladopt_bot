@@ -10,7 +10,7 @@ from app.services.supply_request_service import (
 )
 
 
-def install_supply_routes(app, *, require_admin, same_origin, notify=None):
+def install_supply_routes(app, *, require_admin, same_origin, notify=None, transitions_enabled=True):
     async def listing(request):
         require_admin(request)
         page = read.pagination(request.query.get("page", "1"))
@@ -34,11 +34,15 @@ def install_supply_routes(app, *, require_admin, same_origin, notify=None):
             result = await read.request_details(session, request.match_info["request_id"])
         if result is None:
             return web.json_response({"error": "Заявка не найдена"}, status=404)
+        if not transitions_enabled:
+            result = dict(result, transitions=[])
         return web.json_response(result)
 
     async def transition(request):
         admin = require_admin(request)
         same_origin(request)
+        if not transitions_enabled:
+            return web.json_response({"error": "Обработка заявок откроется после запуска рабочих служб."}, status=503)
         body = await request.json()
         if (not isinstance(body, dict) or set(body) != {"status", "expected_status", "reason"}
                 or not isinstance(body["status"], str) or body["status"] not in STATUSES

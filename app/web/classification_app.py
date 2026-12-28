@@ -3,9 +3,12 @@ from dataclasses import asdict
 from pathlib import Path
 import asyncio
 import hashlib
+import hmac
 import json
+import logging
 import re
-from urllib.parse import urlsplit
+import secrets
+from urllib.parse import parse_qsl, urlsplit
 
 from aiohttp import web
 
@@ -18,10 +21,12 @@ from app.web.registrations_api import install_registration_routes
 from app.services.system_status_service import system_snapshot
 
 ASSETS = Path(__file__).parent
+WIDGET_STATE_COOKIE = "__Host-ecz-login-state"
 
 
 def build_app(*, sessions: Sessions | None = None, token: str | None = None,
-              public_origin: str | None = None, widget_username: str | None = None) -> web.Application:
+              public_origin: str | None = None, widget_username: str | None = None,
+              external_reads_enabled: bool = True, client_actions_enabled: bool = True) -> web.Application:
     """public_origin задаётся сервером, а не берётся из заголовков прокси."""
     sessions = sessions or Sessions()
     if public_origin is not None:
@@ -45,6 +50,10 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
     @web.middleware
     async def errors(request, handler):
         try:
+            if public_origin:
+                configured_host = urlsplit(public_origin).hostname
+                if request.host.lower() not in {configured_host, configured_host + ':443'}:
+                    raise PermissionError('Неверный адрес кабинета')
             response = await handler(request)
         except service.ClassificationConflict as exc:
             response = web.json_response({'error': str(exc), 'conflict': True}, status=409)
@@ -53,9 +62,23 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         except (ValueError, json.JSONDecodeError) as exc:
             response = web.json_response({'error': str(exc)}, status=400)
 
+        except web.HTTPException as exc:
+            if not public_origin:
+                raise
+            response = exc
+        except Exception as exc:
+            if not public_origin:
+                raise
+            logging.getLogger(__name__).warning('Ошибка публичного HTTP API (%s)', type(exc).__name__)
+            response = web.json_response({'error': 'Внутренняя ошибка сервера'}, status=500)
+
         response.headers.setdefault('Cache-Control', 'no-store')
         response.headers.setdefault('Referrer-Policy', 'no-referrer')
         response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+        if public_origin:
+            response.headers.setdefault('X-Frame-Options', 'DENY')
+            response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+            response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000')
         return response
 
     app = web.Application(middlewares=[errors], client_max_size=16 * 1024)
@@ -195,8 +218,14 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         data = await request.json()
         if not isinstance(data, dict):
             raise ValueError('Некорректный запрос')
-        user = verify_init_data(data.get('init_data'), token or '')
-        return cookie(web.json_response(profile(user)), sessions.issue(user), request)
+        raw = data.get('init_data')
+        user = verify_init_data(raw, token or '')
+        # Reordered/encoded copies of the same signed Mini App payload use the
+        # same proof. Do not retain the raw user fields or signed query string.
+        proof = dict(parse_qsl(raw, keep_blank_values=True, strict_parsing=True))['hash']
+        session = sessions.issue(user, init_proof=proof)
+        sessions.revoke(request.cookies.get('ecz_classify'))
+        return cookie(web.json_response(profile(user)), session, request)
 
     async def widget_login(request):
         same_origin(request)
@@ -205,7 +234,53 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         data = await request.json()
         user = verify_login_widget(data, token or '')
         session = sessions.issue(user, widget_proof=data['hash'])
+        sessions.revoke(request.cookies.get('ecz_classify'))
         return cookie(web.json_response(profile(user)), session, request)
+
+    async def start_widget_login(request):
+        same_origin(request)
+        if not (public_origin and widget_username):
+            raise PermissionError('Вход через виджет не настроен')
+        # A host-only HTTPS cookie binds the return URL to this browser.
+        # No Telegram credentials or user data are stored in the URL state.
+        state = secrets.token_urlsafe(32)
+        response = web.json_response({'auth_url': f'{public_origin}/auth/telegram/{state}'})
+        response.set_cookie(WIDGET_STATE_COOKIE, state, max_age=300, path='/',
+                            httponly=True, secure=True, samesite='Lax')
+        return response
+
+    async def widget_redirect(request):
+        if not (public_origin and widget_username):
+            raise PermissionError('Вход через виджет не настроен')
+        # Telegram returns signed GET parameters. A random state in the path
+        # avoids ambiguity when the provider adds its query string.
+        state = request.match_info['state']
+        saved = request.cookies.get(WIDGET_STATE_COOKIE, '')
+        try:
+            if (not re.fullmatch(r'[A-Za-z0-9_-]{43}', state)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{43}', saved)
+                    or not hmac.compare_digest(state, saved)):
+                raise PermissionError('Неверное состояние входа')
+            if len(request.query) != len(set(request.query.keys())):
+                raise PermissionError('Недопустимые данные Telegram')
+            data = dict(request.query)
+            for key in ('id', 'auth_date'):
+                value = data.get(key, '')
+                if not re.fullmatch(r'[1-9][0-9]{0,18}', value):
+                    raise PermissionError('Недопустимые данные Telegram')
+                data[key] = int(value)
+            user = verify_login_widget(data, token or '')
+            session = sessions.issue(user, widget_proof=data['hash'])
+            sessions.revoke(request.cookies.get('ecz_classify'))
+            response = cookie(web.HTTPSeeOther('/'), session, request)
+        except PermissionError:
+            # Remove signed data from the location bar, including failures.
+            # Do not log request URLs or expose their parameters to the UI.
+            response = web.HTTPSeeOther('/?login_error=1')
+        response.set_cookie(WIDGET_STATE_COOKIE, '', path='/', max_age=0,
+                            expires='Thu, 01 Jan 1970 00:00:00 GMT',
+                            httponly=True, secure=True, samesite='Lax')
+        return response
 
     async def logout(request):
         same_origin(request)
@@ -259,7 +334,7 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         if not (item.in_catalog and item.is_working and not item.archived):
             raise ValueError('Товар недоступен')
         image = read_image(item.item_id)
-        if image is None and not known_empty(item.item_id):
+        if image is None and external_reads_enabled and not known_empty(item.item_id):
             image = await get_product_image(item.item_id)
             if image is not None:
                 try:
@@ -317,7 +392,8 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
 
     # Одноразовый локальный вход не получает токена и не отправляет сообщения.
     install_supply_routes(app, require_admin=require_admin, same_origin=same_origin,
-                          notify=send_supply_notification if public_origin and token else None)
+                          transitions_enabled=client_actions_enabled,
+                          notify=send_supply_notification if public_origin and token and client_actions_enabled else None)
     async def send_registration_notification(client_id, status):
         from aiogram import Bot
         from app.services.registration_notification_service import notify_registration_result
@@ -325,13 +401,21 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
             return await asyncio.wait_for(notify_registration_result(bot, client_id, status), timeout=12)
 
     install_registration_routes(app, require_admin=require_admin, same_origin=same_origin,
-                                notify=send_registration_notification if public_origin and token else None)
+                                external_reads_enabled=external_reads_enabled,
+                                decisions_enabled=client_actions_enabled,
+                                notify=send_registration_notification if public_origin and token and client_actions_enabled else None)
 
     async def close_moysklad(_app):
         from app.integrations.moysklad.client import close_moysklad_http_client
         await close_moysklad_http_client()
 
     app.on_cleanup.append(close_moysklad)
+
+    async def health(_request):
+        # Liveness only. No user/DB/runtime details and no repeated external calls.
+        return web.Response(status=204)
+
+    app.router.add_get('/health', health)
     app.router.add_get('/', page)
     app.router.add_get('/registrations', registration_page)
     app.router.add_get('/system', system_page)
@@ -347,6 +431,8 @@ def build_app(*, sessions: Sessions | None = None, token: str | None = None,
         app.router.add_get('/' + filename, experience_asset_handler(filename, content_type))
     app.router.add_get('/api/login-config', login_config)
     app.router.add_post('/api/login-widget', widget_login)
+    app.router.add_post('/api/login-widget/start', start_widget_login)
+    app.router.add_get('/auth/telegram/{state}', widget_redirect)
     app.router.add_post('/api/logout', logout)
     app.router.add_get('/classification.js', js)
     app.router.add_get('/classification.css', css)

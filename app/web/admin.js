@@ -229,16 +229,16 @@ async function signIn(url, data) {
   }
 }
 
-window.onTelegramAuth = data => signIn('/api/login-widget', data);
-
-function addWidget(username) {
+async function addWidget(username) {
   if (!username || $('telegram-login').childElementCount) return;
+  const login = await api('/api/login-widget/start', {});
   const script = document.createElement('script');
   script.src = 'https://telegram.org/js/telegram-widget.js?22';
   script.async = true;
   script.dataset.telegramLogin = username;
   script.dataset.size = 'large';
-  script.dataset.onauth = 'onTelegramAuth(user)';
+  // Official redirect flow avoids executing the widget's string callback under CSP.
+  script.dataset.authUrl = login.auth_url;
   script.onerror = () => {
     $('login-message').textContent = 'Telegram недоступен. Повторите попытку.';
     $('telegram-login').replaceChildren();
@@ -282,8 +282,10 @@ async function initialize() {
     if (config.local) {
       showLogin('Откройте одноразовую ссылку из строки «Локальный вход» в терминале. Если ссылка уже использована, перезапустите веб-сервис.');
     } else if (config.widget_username) {
-      showLogin('Войдите через Telegram с аккаунтом назначенного сотрудника.');
-      addWidget(config.widget_username);
+      const failed = new URLSearchParams(location.search).get('login_error') === '1';
+      if (failed) history.replaceState(null, '', location.pathname);
+      showLogin(failed ? 'Вход не выполнен. Убедитесь, что используете аккаунт назначенного сотрудника.' : 'Войдите через Telegram с аккаунтом назначенного сотрудника.');
+      await addWidget(config.widget_username);
     } else {
       showLogin('Откройте кабинет через Mini App Telegram.');
     }

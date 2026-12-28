@@ -1,0 +1,4 @@
+# Separate site; append only after validating the existing Caddyfile candidate.
+ecz-admin.biznes-zakupki.ru {
+    reverse_proxy ecz-admin-web:8080
+}

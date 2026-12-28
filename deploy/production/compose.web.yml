@@ -1,0 +1,56 @@
+# D4: never publishes ports. Caddy is the only public HTTPS endpoint.
+services:
+  web:
+    profiles: ["web-live"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_PRODUCTION_MODE: runtime
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      BOT_TOKEN: ${ECZ_BOT_TOKEN:-}
+      ADMIN_TELEGRAM_IDS: ${ECZ_ADMIN_TELEGRAM_IDS:-}
+      CLASSIFICATION_STAFF_IDS: ${ECZ_CLASSIFICATION_STAFF_IDS:-}
+      ECZ_WEB_ACTIVATION: ${ECZ_WEB_ACTIVATION:-disabled}
+      MOYSKLAD_TOKEN: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    depends_on:
+      ecz-postgres:
+        condition: service_healthy
+    networks:
+      backend:
+      web_egress:
+      caddy_frontend:
+        aliases: ["ecz-admin-web"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    restart: "no"
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_web"]
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; r=urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8080/health',headers={'Host':'ecz-admin.biznes-zakupki.ru'}),timeout=3); assert r.status==204"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+networks:
+  web_egress:
+    driver: bridge
+  caddy_frontend:
+    external: true
+    name: ${ECZ_CADDY_NETWORK:-phoenix_service_production_frontend}
