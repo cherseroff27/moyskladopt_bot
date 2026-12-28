@@ -1,0 +1,16 @@
+**
+!requirements-lock.txt
+!requirements-thumbnails.txt
+!app/
+!app/**
+!alembic/
+!alembic/**
+!alembic.ini
+!run_production_application.py
+!run_stock_worker.py
+!run_product_image_sync.py
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key

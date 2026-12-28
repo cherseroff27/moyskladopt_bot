@@ -10,6 +10,7 @@ USER = "ecz_db_owner"
 MARKER = "ecz-bot-production-v1"
 MODE = "ECZ_PRODUCTION_MODE"
 BOOTSTRAP = "bootstrap"
+RUNTIME = "runtime"
 # In-process capability. An environment variable alone cannot enable Alembic.
 _MIGRATION_PERMIT = object()
 PERMIT_KEY = "ecz_production_bootstrap"
@@ -24,11 +25,19 @@ def production_candidate(url):
             or bool(os.environ.get(MODE)))
 
 
-def assert_production_url(url):
+def _assert_url_for_mode(url, expected_mode):
     if (getattr(url, "drivername", None) != "postgresql+asyncpg"
             or (url.host, url.port, url.database, url.username) != (HOST, PORT, DATABASE, USER)
-            or os.environ.get(MODE) != BOOTSTRAP):
+            or os.environ.get(MODE) != expected_mode):
         raise ProductionSafetyError("Неверное production-окружение или адрес БД; операция запрещена")
+
+
+def assert_production_url(url):
+    _assert_url_for_mode(url, BOOTSTRAP)
+
+
+def assert_runtime_url(url):
+    _assert_url_for_mode(url, RUNTIME)
 
 
 def validate_identity(row):
@@ -41,8 +50,7 @@ def validate_identity(row):
         raise ProductionSafetyError("Сервер не подтвердил изолированную production-БД PostgreSQL 18")
 
 
-def assert_production_connection(connection):
-    assert_production_url(connection.engine.url)
+def _validate_connection_identity(connection):
     from sqlalchemy import text
     row = connection.execute(text("""
         SELECT current_database() AS database, current_user AS current_role,
@@ -56,6 +64,16 @@ def assert_production_connection(connection):
         WHERE d.datname = current_database()
     """)).mappings().one()
     validate_identity(row)
+
+
+def assert_production_connection(connection):
+    assert_production_url(connection.engine.url)
+    _validate_connection_identity(connection)
+
+
+def assert_runtime_connection(connection):
+    assert_runtime_url(connection.engine.url)
+    _validate_connection_identity(connection)
 
 
 def configure_bootstrap_migration(config, connection):
