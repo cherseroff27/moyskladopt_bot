@@ -66,8 +66,13 @@ def configure_bootstrap_migration(config, connection):
 
 
 def allows_bootstrap_migration(connection, config):
-    if (config.attributes.get(PERMIT_KEY) is not _MIGRATION_PERMIT
-            or config.attributes.get("connection") is not connection):
+    # Alembic exposes context.config only inside an active environment.
+    # A directly invoked revision or missing/malformed config must deny the
+    # capability before any server-side identity check (fail closed).
+    attributes = getattr(config, "attributes", None)
+    if (not isinstance(attributes, dict)
+            or attributes.get(PERMIT_KEY) is not _MIGRATION_PERMIT
+            or attributes.get("connection") is not connection):
         return False
     assert_production_connection(connection)
     return True

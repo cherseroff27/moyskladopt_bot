@@ -1,6 +1,7 @@
 """Contract checks for D2; never access a real database or external service."""
 from copy import deepcopy
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -59,6 +60,45 @@ class ProductionBoundaryTests(unittest.TestCase):
         with patch.dict(os.environ, {safety.MODE:""}):
             safety.guard_standalone_migration(conn.engine.url)
             safety.guard_migration_entry(conn, SimpleNamespace(attributes={}))
+
+    def test_missing_or_malformed_config_denies_without_identity_probe(self):
+        conn = SimpleNamespace(engine=SimpleNamespace(url=prod_url()))
+        with patch.object(safety, "assert_production_connection") as verify:
+            for config in (None, SimpleNamespace(), SimpleNamespace(attributes=None),
+                           SimpleNamespace(attributes=[])):
+                with self.subTest(config=config):
+                    self.assertFalse(safety.allows_bootstrap_migration(conn, config))
+                    with self.assertRaises(safety.ProductionSafetyError):
+                        safety.guard_migration_entry(conn, config)
+            verify.assert_not_called()
+
+    def test_frozen_revisions_deny_direct_call_without_alembic_context(self):
+        versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+        paths = (versions / "20261203_01_consolidated_baseline.py",
+                 *sorted(versions.glob("20261204_0*.py")))
+        self.assertEqual(len(paths), 4)
+        for path in paths:
+            conn = MagicMock()
+            conn.dialect.name = "postgresql"
+            context = SimpleNamespace(is_offline_mode=lambda: False)
+            op = SimpleNamespace(get_bind=lambda: conn, execute=MagicMock(), bulk_insert=MagicMock())
+            modules = {"alembic": SimpleNamespace(context=context, op=op),
+                       "sqlalchemy": SimpleNamespace(text=lambda sql: sql)}
+            with patch.dict(sys.modules, modules):
+                spec = importlib.util.spec_from_file_location("d2_direct_revision", path)
+                revision = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(revision)
+                for url in (prod_url(), prod_url(database="moyskladopt_bot_db", host="localhost", port=55432),
+                            prod_url(database="moyskladopt_bot_test_db", host="remote.example", port=55432),
+                            prod_url(database="moyskladopt_bot_test_db", host="localhost", port=5432)):
+                    with self.subTest(revision=path.name, url=url):
+                        conn.engine.url = url
+                        conn.scalar.return_value = url.database
+                        with self.assertRaisesRegex(RuntimeError, "restricted to local test"):
+                            revision.upgrade()
+                conn.execute.assert_not_called()
+                op.execute.assert_not_called()
+                op.bulk_insert.assert_not_called()
 
     def test_injected_capability_requires_same_connection(self):
         conn = SimpleNamespace(engine=SimpleNamespace(url=prod_url()))

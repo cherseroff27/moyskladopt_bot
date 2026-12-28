@@ -29,7 +29,7 @@ def _guard():
     database = connection.scalar(sa.text('SELECT current_database()'))
     url = connection.engine.url
     if (not (database == 'moyskladopt_bot_test_db' or re.fullmatch(r'moyskladopt_migration_[0-9a-f]{32}', database or ''))
-            or url.host not in {'localhost', '127.0.0.1', '::1'} or url.port != 55432) and not allows_bootstrap_migration(connection, context.config):
+            or url.host not in {'localhost', '127.0.0.1', '::1'} or url.port != 55432) and not allows_bootstrap_migration(connection, getattr(context, "config", None)):
         raise RuntimeError('Business reference migration is restricted to local test PostgreSQL on port 55432')
     return connection
 
