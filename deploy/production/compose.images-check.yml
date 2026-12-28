@@ -1,0 +1,46 @@
+# D6.1: one-shot read-only preflight; no publication credentials, ports or cache.
+services:
+  images-check:
+    profiles: ["images-check"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_PRODUCTION_MODE: runtime
+      ECZ_IMAGE_CHECK_MODE: read-only
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+      ECZ_IMAGE_STORAGE_HOSTS: ${ECZ_IMAGE_STORAGE_HOSTS:-}
+      BOT_TOKEN: ""
+      ADMIN_TELEGRAM_IDS: ""
+      CLASSIFICATION_STAFF_IDS: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    networks:
+      - backend
+      - images_check_egress
+    depends_on:
+      ecz-postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    restart: "no"
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_image_check"]
+    command: ["check"]
+networks:
+  images_check_egress:
+    driver: bridge
