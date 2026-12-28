@@ -138,7 +138,7 @@ async def polling_lock(engine, pilot_ids=None):
         # No idle transaction while polling. Always explicitly release the lock,
         # including when the existing bot runner closes the shared engine pool.
         try:
-            yield
+            yield conn
         finally:
             try:
                 async with conn.begin():
@@ -153,9 +153,41 @@ async def polling_lock(engine, pilot_ids=None):
                 raise
 
 
+async def supervise_polling(connection, bot_main):
+    """Stop polling when the session-level lock disappears (e.g. DB restart)."""
+    from sqlalchemy import text
+
+    async def monitor():
+        while True:
+            await asyncio.sleep(10)
+            async with connection.begin():
+                locked = await connection.scalar(text("""
+                    SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory'
+                    AND pid=pg_backend_pid() AND classid::bigint=:hi AND objid::bigint=:lo
+                    AND objsubid=1 AND granted)
+                """), {"hi": POLLING_LOCK_ID >> 32, "lo": POLLING_LOCK_ID & 0xffffffff})
+            if locked is not True:
+                raise BotRuntimeError("Блокировка polling потеряна")
+
+    tasks = (asyncio.create_task(bot_main(production_permit=_POLLING_PERMIT, pilot_ids=None)),
+             asyncio.create_task(monitor()))
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def run(*, live=False, pilot=False):
-    if live:
-        raise BotRuntimeError("Публичный polling запрещён до отдельной приёмки D7.3")
+    if live and pilot:
+        raise BotRuntimeError("Несовместимые режимы polling")
+    if live and os.environ.get("ECZ_BOT_ACTIVATION") != ACTIVATION:
+        raise BotRuntimeError("Публичный polling не разрешён; сначала пройдите приёмку")
+    if live and os.environ.get("ECZ_BOT_ACCEPT_PENDING") != "accept":
+        raise BotRuntimeError("Публичный запуск требует подтверждения обработки ожидающих updates")
     from app.core.config import settings
     from app.db.database import engine
     from run_production_application import check_database
@@ -177,15 +209,21 @@ async def run(*, live=False, pilot=False):
         print(f"[BOT CHECK] Telegram: @{BOT_USERNAME}; токен и идентификатор подтверждены", flush=True)
         print(f"[BOT CHECK] Webhook отсутствует; ожидающих обновлений: {pending}", flush=True)
         print(f"[BOT CHECK] Администраторов: {len(admins)}; классификаторов: {len(staff)}", flush=True)
-        if not pilot:
+        if not (pilot or live):
             print("[BOT CHECK] OK: polling, отправка и МойСклад не запускались", flush=True)
             return
         if pending and os.environ.get("ECZ_BOT_ACCEPT_PENDING") != "accept":
             raise BotRuntimeError("Есть ожидающие обновления; требуется отдельное решение перед запуском")
-        async with polling_lock(engine, pilot_ids):
+        async with polling_lock(engine, pilot_ids) as connection:
             from app.main import main as bot_main
-            print(f"[BOT PILOT] Ограниченный polling: участников {len(pilot_ids)}; создание контрагентов отключено", flush=True)
-            await bot_main(production_permit=_POLLING_PERMIT, pilot_ids=pilot_ids)
+            if pilot:
+                print(f"[BOT PILOT] Ограниченный polling: участников {len(pilot_ids)}; создание контрагентов отключено", flush=True)
+            else:
+                print("[BOT LIVE] Публичный polling; обработка ожидающих updates разрешена; рассылка отдельно", flush=True)
+            if live:
+                await supervise_polling(connection, bot_main)
+            else:
+                await bot_main(production_permit=_POLLING_PERMIT, pilot_ids=pilot_ids)
     finally:
         await engine.dispose()
 

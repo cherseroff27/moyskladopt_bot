@@ -7,6 +7,7 @@ import os
 PILOT_ACTIVATION = "enable-pilot-polling"
 PILOT_IDS_ENV = "ECZ_BOT_PILOT_IDS"
 MAX_PILOT_IDS = 20
+COUNTERPARTY_ACTIVATION = "enable-counterparty-creation"
 
 # Methods used by the existing bot. Anything new needs explicit review.
 CHAT_METHODS = frozenset({
@@ -23,6 +24,12 @@ def guard_moysklad_write(environ=None):
     environ = os.environ if environ is None else environ
     if environ.get("ECZ_BOT_ACTIVATION") == PILOT_ACTIVATION:
         raise PilotWriteDenied("Создание контрагента в МойСклад отключено в пилотном режиме")
+    if environ.get("ECZ_PRODUCTION_MODE") and not (
+        environ.get("ECZ_PRODUCTION_MODE") == "runtime"
+        and environ.get("ECZ_BOT_ACTIVATION") == "enable-public-polling"
+        and environ.get("ECZ_COUNTERPARTY_CREATION") == COUNTERPARTY_ACTIVATION
+    ):
+        raise PilotWriteDenied("Создание контрагента в МойСклад не активировано для production")
 
 
 class PilotBoundary:
@@ -108,3 +115,36 @@ class PilotBoundary:
         if not self.allowed_method(method):
             raise PermissionError("Telegram-операция запрещена в ограниченном пилоте")
         return await make_request(bot, method)
+
+
+class PublicBoundary:
+    """Public users may register in DMs and query the existing inline router.
+
+    Group messages/callbacks never enter handlers/FSM. Inline results are still
+    authorized by load_inline_page and load_product_card, not this middleware.
+    """
+    @staticmethod
+    def allowed_update(update):
+        supported = [(kind, getattr(update, kind, None))
+                     for kind in ("message", "callback_query", "inline_query")]
+        supported = [(kind, event) for kind, event in supported if event is not None]
+        if len(supported) != 1:
+            return False
+        kind, event = supported[0]
+        user = getattr(event, "from_user", None)
+        actor = getattr(user, "id", None)
+        if type(actor) is not int or not 0 < actor < 2**63 or getattr(user, "is_bot", None) is not False:
+            return False
+        if kind == "inline_query":
+            return True
+        message = event if kind == "message" else getattr(event, "message", None)
+        if message is not None:
+            chat = getattr(message, "chat", None)
+            return getattr(chat, "type", None) == "private" and getattr(chat, "id", None) == actor
+        data = getattr(event, "data", None)
+        return bool(getattr(event, "inline_message_id", None)) and isinstance(data, str) and data.startswith("ux:inline:")
+
+    async def __call__(self, handler, event, data):
+        if self.allowed_update(event):
+            return await handler(event, data)
+        return None

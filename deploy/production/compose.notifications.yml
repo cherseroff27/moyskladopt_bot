@@ -1,0 +1,66 @@
+# D7.3: check has no Telegram access; sender is a separate, opt-in profile.
+services:
+  notification-check:
+    profiles: ["notification-check"]
+    build: &app_build
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment: &base
+      ECZ_PRODUCTION_MODE: runtime
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      BOT_TOKEN: ""
+      MOYSKLAD_TOKEN: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+      ECZ_BOT_ACTIVATION: ""
+      ECZ_NOTIFY_ACTIVATION: disabled
+    depends_on: &db
+      ecz-postgres:
+        condition: service_healthy
+    networks: [backend]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    restart: "no"
+    init: true
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_notifications"]
+    command: ["check"]
+  notifications:
+    profiles: ["notifications"]
+    build: *app_build
+    environment:
+      <<: *base
+      BOT_TOKEN: ${ECZ_BOT_TOKEN:-}
+      ECZ_NOTIFY_ACTIVATION: ${ECZ_NOTIFY_ACTIVATION:-disabled}
+      ECZ_NOTIFY_MODE: ${ECZ_NOTIFY_MODE:-}
+      ECZ_NOTIFY_IDS: ${ECZ_NOTIFY_IDS:-}
+      ECZ_NOTIFY_START_AFTER_ID: ${ECZ_NOTIFY_START_AFTER_ID:-}
+      ECZ_NOTIFY_NOT_BEFORE: ${ECZ_NOTIFY_NOT_BEFORE:-}
+    depends_on: *db
+    networks: [backend, notification_egress]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    restart: unless-stopped
+    stop_grace_period: 75s
+    init: true
+    logging: *logs
+    entrypoint: ["python", "-m", "app.production_notifications"]
+    command: ["live"]
+networks:
+  notification_egress:
+    driver: bridge

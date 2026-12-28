@@ -78,7 +78,7 @@ class PilotTests(unittest.IsolatedAsyncioTestCase):
         await self.guard(handler, event, {})
         handler.assert_not_awaited()
 
-    async def test_public_polling_unconditionally_denied(self):
+    async def test_public_polling_without_activation_denied(self):
         with self.assertRaises(runtime.BotRuntimeError):
             await runtime.run(live=True)
 

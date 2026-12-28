@@ -8,8 +8,8 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from app.core.config import settings
 from app.db.database import engine
-from app.core.production_bot_guard import guard_polling
-from app.core.production_pilot import PilotBoundary
+from app.core.production_bot_guard import guard_polling, _POLLING_PERMIT
+from app.core.production_pilot import PilotBoundary, PublicBoundary
 from app.integrations.telegram_inline_settings import enable_inline_search
 
 from app.handlers.start import router as start_router
@@ -40,6 +40,8 @@ async def main(*, production_permit=None, pilot_ids=None):
         boundary = PilotBoundary(pilot_ids)
         dp.update.outer_middleware(boundary)
         bot.session.middleware(boundary.outgoing)
+    elif production_permit is _POLLING_PERMIT:
+        dp.update.outer_middleware(PublicBoundary())
 
     dp.include_router(admin_router)
     dp.include_router(admin_review_router)
@@ -80,6 +82,7 @@ async def main(*, production_permit=None, pilot_ids=None):
                 logging.warning("Не удалось установить меню команд Telegram: %s", type(error).__name__)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        await bot.session.close()
         await engine.dispose()
 
 

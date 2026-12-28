@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import and_, exists, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,6 +115,7 @@ low_stock_keyboard = stock_action_keyboard
 async def enqueue_new_availability(
     session: AsyncSession, *, now: datetime | None = None, min_event_id: int = 0,
     arrivals_enabled: bool = False, allowed_ids: frozenset[int] | None = None,
+    not_before: datetime | None = None,
 ) -> int:
     """Создаёт outbox для подписок, действовавших на момент появления или поступления.
 
@@ -125,6 +126,8 @@ async def enqueue_new_availability(
         raise ValueError("min_event_id не может быть отрицательным")
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=EVENT_TTL_HOURS)
+    if not_before is not None:
+        cutoff = max(cutoff, not_before)
     event = WarehouseStockEvent
     sub = StockSubscription
     client = Client
@@ -174,6 +177,7 @@ async def claim_delivery(
     demo_notification_id: int | None = None,
     low_stock_demo_id: int | None = None,
     arrivals_enabled: bool = False,
+    production_cutoff: tuple[int, datetime] | None = None,
 ) -> tuple[int, str] | None:
     """Не забирает задачи клиентов вне тестового allowlist.
 
@@ -189,6 +193,9 @@ async def claim_delivery(
     )
     if arrivals_enabled:
         non_repeating_event = or_(non_repeating_event, exists().where(StockArrivalEvent.event_id == StockNotification.event_id))
+    if production_cutoff is not None:
+        # A lost lease might mean Telegram accepted the message. Never retry it.
+        non_repeating_event = True
     # У персонального сообщения с истёкшей блокировкой исход мог быть неизвестен.
     # У подписок сохраняем прежнее число попыток.
     cleanup = (
@@ -206,13 +213,22 @@ async def claim_delivery(
             last_error="Срок последней попытки истёк; требуется ручная проверка",
         )
     )
+    if production_cutoff is not None:
+        watermark, not_before = production_cutoff
+        eligible = exists().where(
+            WarehouseStockEvent.id == StockNotification.event_id,
+            WarehouseStockEvent.id > watermark,
+            WarehouseStockEvent.detected_at >= not_before,
+            WarehouseStockEvent.event_type.in_((RESTOCK_EVENT, DECREASE_EVENT)),
+        )
+        cleanup = cleanup.where(eligible)
     target_demo_id = demo_notification_id if demo_notification_id is not None else low_stock_demo_id
     if target_demo_id is not None:
         cleanup = cleanup.where(StockNotification.id == target_demo_id)
     await session.execute(cleanup)
     ready = or_(
         and_(StockNotification.status.in_(("pending", "failed")), StockNotification.next_attempt_at <= now),
-        and_(StockNotification.source == "subscription", ~non_repeating_event, StockNotification.status == "sending",
+        and_(StockNotification.source == "subscription", false() if production_cutoff is not None else ~non_repeating_event, StockNotification.status == "sending",
              StockNotification.locked_until < now),
     )
     stmt = (
@@ -227,6 +243,8 @@ async def claim_delivery(
         .limit(1)
         .with_for_update(of=StockNotification, skip_locked=True)
     )
+    if production_cutoff is not None:
+        stmt = stmt.where(eligible)
     if demo_notification_id is not None:
         stmt = stmt.where(
             StockNotification.id == demo_notification_id,
@@ -508,12 +526,18 @@ async def deliver_one(
     bot, session_factory, allowed_telegram_ids: frozenset[int], *, min_event_id: int = 0,
     low_stock_policy: LowStockPolicy | None = None, app_url: str | None = None,
     app_url_ios: str | None = None, arrivals_enabled: bool = False,
+    production_cutoff: tuple[int, datetime] | None = None,
 ) -> str | None:
     """Коммит заявки до обращения к Telegram; статус — отдельной транзакцией."""
     is_low_stock = False
     async with session_factory() as session:
         async with session.begin():
-            claimed = await claim_delivery(session, allowed_telegram_ids, arrivals_enabled=arrivals_enabled)
+            kwargs = {"arrivals_enabled": arrivals_enabled}
+            if production_cutoff is not None:
+                if production_cutoff[0] != min_event_id:
+                    raise ValueError("Несогласованная production-граница уведомлений")
+                kwargs["production_cutoff"] = production_cutoff
+            claimed = await claim_delivery(session, allowed_telegram_ids, **kwargs)
     if claimed is None:
         return None
     notification_id, token = claimed
@@ -557,8 +581,11 @@ async def deliver_one(
         except TelegramRetryAfter as exc:
             result, error, wait = "failed", "TelegramRetryAfter", int(exc.retry_after)
         except Exception as exc:
-            logger.exception("Telegram: не удалось доставить stock_notification=%s", notification_id)
-            result, error, wait = "skipped" if payload.arrival else "failed", type(exc).__name__, None
+            if production_cutoff is None:
+                logger.exception("Telegram: не удалось доставить stock_notification=%s", notification_id)
+            else:
+                logger.warning("Telegram: неопределённый результат доставки (%s)", type(exc).__name__)
+            result, error, wait = "skipped" if payload.arrival or production_cutoff is not None else "failed", type(exc).__name__, None
         else:
             result, error, wait = "sent", None, None
     async with session_factory() as session:

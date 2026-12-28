@@ -1,4 +1,4 @@
-# D3b: bot readiness and a separate, not-default, explicitly armed live service.
+# D7.3: bot readiness and separately armed live/pilot services.
 # Use with compose.yml. Never use --profile bot-live before D7 acceptance.
 services:
   bot-check:
@@ -46,6 +46,7 @@ services:
     environment:
       <<: *bot_env
       ECZ_BOT_ACTIVATION: ${ECZ_BOT_ACTIVATION:-disabled}
+      ECZ_COUNTERPARTY_CREATION: ${ECZ_COUNTERPARTY_CREATION:-disabled}
       ECZ_BOT_ACCEPT_PENDING: ${ECZ_BOT_ACCEPT_PENDING:-}
       MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
       PRODUCT_THUMBNAIL_BASE_URL: ${ECZ_THUMBNAIL_BASE_URL:-}
@@ -61,8 +62,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m
     cpus: 1.5
-    # Does not auto-start from ordinary compose up. Enable restart policy only at cutover.
-    restart: "no"
+    # Profile remains opt-in; restart only after explicit activation.
+    restart: unless-stopped
     init: true
     logging: *logs
     entrypoint: ["python", "-m", "app.production_bot"]
