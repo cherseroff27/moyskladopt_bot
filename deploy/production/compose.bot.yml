@@ -1,0 +1,70 @@
+# D3b: bot readiness and a separate, not-default, explicitly armed live service.
+# Use with compose.yml. Never use --profile bot-live before D7 acceptance.
+services:
+  bot-check:
+    profiles: ["bot-check"]
+    build: &app_build
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment: &bot_env
+      ECZ_PRODUCTION_MODE: runtime
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      BOT_TOKEN: ${ECZ_BOT_TOKEN:-}
+      ADMIN_TELEGRAM_IDS: ${ECZ_ADMIN_TELEGRAM_IDS:-}
+      CLASSIFICATION_STAFF_IDS: ${ECZ_CLASSIFICATION_STAFF_IDS:-}
+      MOYSKLAD_TOKEN: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    depends_on: &db_dependency
+      ecz-postgres:
+        condition: service_healthy
+    networks: &bot_networks
+      - backend
+      - bot_egress
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    restart: "no"
+    init: true
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_bot"]
+    command: ["check"]
+  bot:
+    profiles: ["bot-live"]
+    build: *app_build
+    environment:
+      <<: *bot_env
+      ECZ_BOT_ACTIVATION: ${ECZ_BOT_ACTIVATION:-disabled}
+      ECZ_BOT_ACCEPT_PENDING: ${ECZ_BOT_ACCEPT_PENDING:-}
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+      PRODUCT_THUMBNAIL_BASE_URL: ${ECZ_THUMBNAIL_BASE_URL:-}
+      PRODUCT_THUMBNAIL_MODE: remote
+    depends_on: *db_dependency
+    networks: *bot_networks
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    # Does not auto-start from ordinary compose up. Enable restart policy only at cutover.
+    restart: "no"
+    init: true
+    logging: *logs
+    entrypoint: ["python", "-m", "app.production_bot"]
+    command: ["live"]
+networks:
+  bot_egress:
+    driver: bridge

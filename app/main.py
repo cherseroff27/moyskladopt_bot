@@ -8,6 +8,7 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from app.core.config import settings
 from app.db.database import engine
+from app.core.production_bot_guard import guard_polling
 from app.integrations.telegram_inline_settings import enable_inline_search
 
 from app.handlers.start import router as start_router
@@ -23,8 +24,9 @@ from app.handlers.admin.revoke import router as revoke_router
 from app.handlers.admin.rejection import router as rejection_router
 from app.handlers.admin.new_counterparty import router as new_counterparty_router
 
-async def main():
+async def main(*, production_permit=None):
 
+    guard_polling(engine.url, production_permit)
     if not settings.bot_token:
         raise RuntimeError(
             "BOT_TOKEN не указан в файле .env"
@@ -54,7 +56,7 @@ async def main():
             await enable_inline_search(bot)
             print("[BOT] Живой поиск Telegram: inline-режим включён", flush=True)
         except TelegramAPIError as error:
-            logging.warning("Не удалось включить живой поиск Telegram: %s", error)
+            logging.warning("Не удалось включить живой поиск Telegram: %s", type(error).__name__)
         try:
             await bot.set_my_commands([
                 BotCommand(command="start", description="Начало работы / регистрация"),
@@ -68,7 +70,7 @@ async def main():
                 BotCommand(command="supply_requests", description="Заявки клиентов (сотрудникам)"),
             ])
         except TelegramAPIError as error:
-            logging.warning("Не удалось установить меню команд Telegram: %s", error)
+            logging.warning("Не удалось установить меню команд Telegram: %s", type(error).__name__)
         await dp.start_polling(bot)
     finally:
         await engine.dispose()
