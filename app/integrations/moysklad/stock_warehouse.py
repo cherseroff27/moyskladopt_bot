@@ -6,16 +6,13 @@ from decimal import Decimal
 from uuid import UUID
 from urllib.parse import urlsplit
 
+from app.core.warehouse_identity import EXPECTED_STORE_NAMES
 from app.integrations.moysklad.client import get_moysklad_http_client
 from app.integrations.moysklad.stock import MAX_PAGES, PAGE_LIMIT, StockRow, _number
 from app.models.stock_warehouse import WAREHOUSE_CODES
 
 STORE_PATH = "/api/remap/1.2/entity/store"
 BYSTORE_PATH = "/api/remap/1.2/report/stock/bystore"
-EXPECTED_STORE_NAMES = {
-    "main": "ОСНОВНОЙ склад",
-    "sample": "Образцовый 2 ФЕНИКС",
-}
 
 @dataclass(frozen=True)
 class Store:

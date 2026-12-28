@@ -27,10 +27,12 @@ from uuid import UUID
 
 from dotenv import dotenv_values
 
+from app.core.warehouse_identity import WAREHOUSE_IDS
+
 ROOT = Path(__file__).resolve().parent
 TEST_DB = "moyskladopt_bot_test_db"
-MAIN_STORE_ID = "597d79fe-a94b-11ed-0a80-0e7e001434de"
-SAMPLE_STORE_ID = "381130f4-5c06-11f1-0a80-0caf00173abd"
+MAIN_STORE_ID = WAREHOUSE_IDS["main"]
+SAMPLE_STORE_ID = WAREHOUSE_IDS["sample"]
 TOKEN_RE = re.compile(r"^(\d+):[A-Za-z0-9_-]{20,}$")
 CHILD_TIMEOUTS = {"sync": 240, "arrivals": 240, "prepare": 90, "send": 120, "preview": 240, "status": 90}
 

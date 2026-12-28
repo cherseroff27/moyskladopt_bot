@@ -1,0 +1,31 @@
+# D5.1: one-shot GET-only probe, no DB network, Telegram or persistent volume.
+services:
+  moysklad-check:
+    profiles: ["moysklad-check"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_MOYSKLAD_CHECK_MODE: read-only
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+    networks:
+      - moysklad_egress
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 1.0
+    restart: "no"
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_moysklad"]
+    command: ["check"]
+networks:
+  moysklad_egress:
+    driver: bridge
