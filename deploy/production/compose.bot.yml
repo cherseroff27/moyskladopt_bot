@@ -67,6 +67,34 @@ services:
     logging: *logs
     entrypoint: ["python", "-m", "app.production_bot"]
     command: ["live"]
+  bot-pilot:
+    profiles: ["bot-pilot"]
+    build: *app_build
+    environment:
+      <<: *bot_env
+      ECZ_BOT_ACTIVATION: ${ECZ_BOT_ACTIVATION:-disabled}
+      ECZ_BOT_PILOT_IDS: ${ECZ_BOT_PILOT_IDS:-}
+      ECZ_BOT_ACCEPT_PENDING: ${ECZ_BOT_ACCEPT_PENDING:-}
+      MOYSKLAD_TOKEN: ${ECZ_MOYSKLAD_TOKEN:-}
+      PRODUCT_THUMBNAIL_BASE_URL: ${ECZ_THUMBNAIL_BASE_URL:-}
+      PRODUCT_THUMBNAIL_MODE: remote
+    depends_on: *db_dependency
+    networks: *bot_networks
+    volumes:
+      - image_cache_readonly:/var/lib/ecz-images:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    # Does not auto-start from ordinary compose up. Enable restart policy only at cutover.
+    restart: "no"
+    init: true
+    logging: *logs
+    entrypoint: ["python", "-m", "app.production_bot"]
+    command: ["pilot"]
 networks:
   bot_egress:
     driver: bridge

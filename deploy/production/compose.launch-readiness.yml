@@ -1,0 +1,46 @@
+# D7.1: offline, aggregate readiness; no egress or service activation.
+services:
+  launch-check:
+    profiles: ["launch-check"]
+    build:
+      context: ../..
+      dockerfile: deploy/production/Dockerfile.app
+    environment:
+      ECZ_PRODUCTION_MODE: runtime
+      ECZ_LAUNCH_CHECK_MODE: read-only
+      DB_HOST: ecz-postgres
+      DB_PORT: "5432"
+      DB_NAME: ecz_bot_production_db
+      DB_USER: ecz_db_owner
+      DB_PASSWORD: ${ECZ_DB_PASSWORD:?Set a dedicated database owner password}
+      BOT_TOKEN: ""
+      MOYSKLAD_TOKEN: ""
+      ADMIN_TELEGRAM_IDS: ""
+      CLASSIFICATION_STAFF_IDS: ""
+      PRODUCT_THUMBNAIL_UPLOAD_TOKEN: ""
+    depends_on:
+      ecz-postgres:
+        condition: service_healthy
+    networks:
+      - backend
+    volumes:
+      - image_cache_readonly:/var/lib/ecz-images:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.5
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["python", "-m", "app.production_launch_readiness"]
+    command: ["check"]
+volumes:
+  image_cache_readonly:
+    external: true
+    name: ${ECZ_IMAGE_CACHE_VOLUME:-ecz_bot_production_image_cache}

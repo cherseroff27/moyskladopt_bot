@@ -14,6 +14,7 @@ from app.core.security import is_admin
 from app.db.database import async_session_factory
 from app.handlers.admin.applications import NewCounterpartyStates
 from app.integrations.moysklad.client import create_counterparty
+from app.core.production_pilot import PilotWriteDenied
 from app.services.new_counterparty_service import activate_created_counterparty
 from app.services.registration_notification_service import notify_registration_result
 from app.services.registration_review_service import (
@@ -395,6 +396,10 @@ async def execute_creation(callback: CallbackQuery, state: FSMContext):
                     comment=audit_comment,
                 )
 
+    except PilotWriteDenied as exc:
+        await state.clear()
+        await callback.message.edit_text(str(exc))
+        return
     except PermissionError as exc:
         await state.clear()
         await callback.message.edit_text(

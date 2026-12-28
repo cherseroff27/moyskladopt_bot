@@ -9,6 +9,7 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 from app.core.config import settings
 from app.db.database import engine
 from app.core.production_bot_guard import guard_polling
+from app.core.production_pilot import PilotBoundary
 from app.integrations.telegram_inline_settings import enable_inline_search
 
 from app.handlers.start import router as start_router
@@ -24,7 +25,7 @@ from app.handlers.admin.revoke import router as revoke_router
 from app.handlers.admin.rejection import router as rejection_router
 from app.handlers.admin.new_counterparty import router as new_counterparty_router
 
-async def main(*, production_permit=None):
+async def main(*, production_permit=None, pilot_ids=None):
 
     guard_polling(engine.url, production_permit)
     if not settings.bot_token:
@@ -35,6 +36,10 @@ async def main(*, production_permit=None):
     bot = Bot(token=settings.bot_token)
 
     dp = Dispatcher(events_isolation=SimpleEventIsolation())
+    if pilot_ids is not None:
+        boundary = PilotBoundary(pilot_ids)
+        dp.update.outer_middleware(boundary)
+        bot.session.middleware(boundary.outgoing)
 
     dp.include_router(admin_router)
     dp.include_router(admin_review_router)
@@ -52,26 +57,28 @@ async def main(*, production_permit=None):
     dp.include_router(stock_subscriptions_router)
 
     try:
-        try:
-            await enable_inline_search(bot)
-            print("[BOT] Живой поиск Telegram: inline-режим включён", flush=True)
-        except TelegramAPIError as error:
-            logging.warning("Не удалось включить живой поиск Telegram: %s", type(error).__name__)
-        try:
-            await bot.set_my_commands([
-                BotCommand(command="start", description="Начало работы / регистрация"),
-                BotCommand(command="menu", description="Главное меню ЕЦЗ"),
-                BotCommand(command="find", description="Поиск по каталогу"),
-                BotCommand(command="subscriptions", description="Мои подписки"),
-                BotCommand(command="business", description="Подборка для вашего бизнеса"),
-                BotCommand(command="status", description="Статус регистрации"),
-                BotCommand(command="request", description="Заявка на следующую поставку"),
-                BotCommand(command="my_requests", description="Мои заявки"),
-                BotCommand(command="supply_requests", description="Заявки клиентов (сотрудникам)"),
-            ])
-        except TelegramAPIError as error:
-            logging.warning("Не удалось установить меню команд Telegram: %s", type(error).__name__)
-        await dp.start_polling(bot)
+        # Pilot must not change global Telegram settings or command menu.
+        if pilot_ids is None:
+            try:
+                await enable_inline_search(bot)
+                print("[BOT] Живой поиск Telegram: inline-режим включён", flush=True)
+            except TelegramAPIError as error:
+                logging.warning("Не удалось включить живой поиск Telegram: %s", type(error).__name__)
+            try:
+                await bot.set_my_commands([
+                    BotCommand(command="start", description="Начало работы / регистрация"),
+                    BotCommand(command="menu", description="Главное меню ЕЦЗ"),
+                    BotCommand(command="find", description="Поиск по каталогу"),
+                    BotCommand(command="subscriptions", description="Мои подписки"),
+                    BotCommand(command="business", description="Подборка для вашего бизнеса"),
+                    BotCommand(command="status", description="Статус регистрации"),
+                    BotCommand(command="request", description="Заявка на следующую поставку"),
+                    BotCommand(command="my_requests", description="Мои заявки"),
+                    BotCommand(command="supply_requests", description="Заявки клиентов (сотрудникам)"),
+                ])
+            except TelegramAPIError as error:
+                logging.warning("Не удалось установить меню команд Telegram: %s", type(error).__name__)
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         await engine.dispose()
 

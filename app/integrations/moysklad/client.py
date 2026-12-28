@@ -174,6 +174,9 @@ async def create_counterparty(
     Возвращает UUID и название созданной карточки.
     """
 
+    from app.core.production_pilot import guard_moysklad_write
+    guard_moysklad_write()
+
     name = " ".join(name.split())
 
     if not 3 <= len(name) <= 150:

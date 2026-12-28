@@ -14,6 +14,7 @@ import re
 import sys
 
 from app.core.production_bot_guard import _POLLING_PERMIT
+from app.core.production_pilot import PILOT_ACTIVATION, PILOT_IDS_ENV, MAX_PILOT_IDS
 from app.db.production_safety import (
     assert_runtime_connection, assert_runtime_url, ProductionSafetyError,
 )
@@ -44,10 +45,10 @@ def parse_ids(value, *, required):
     return ids
 
 
-def validate_configuration(settings, *, live=False, environ=None):
+def validate_configuration(settings, *, live=False, pilot=False, environ=None):
     environ = os.environ if environ is None else environ
     # Disabled by default, even if a real token is installed on the host.
-    if live and environ.get("ECZ_BOT_ACTIVATION") != ACTIVATION:
+    if (live or pilot) and environ.get("ECZ_BOT_ACTIVATION") != (PILOT_ACTIVATION if pilot else ACTIVATION):
         raise BotRuntimeError("Публичный polling не разрешён; сначала пройдите приёмку")
     token = settings.bot_token or ""
     match = TOKEN_PATTERN.fullmatch(token)
@@ -55,11 +56,27 @@ def validate_configuration(settings, *, live=False, environ=None):
         raise BotRuntimeError("Не задан корректный BOT_TOKEN рабочего бота")
     admins = parse_ids(settings.admin_telegram_ids, required=True)
     staff = parse_ids(settings.classification_staff_ids, required=False)
-    if live and not (settings.moysklad_token or "").strip():
+    if (live or pilot) and not (settings.moysklad_token or "").strip():
         raise BotRuntimeError("Для публичного запуска требуются настройки МойСклад")
-    if not live and (settings.moysklad_token or settings.product_thumbnail_upload_token):
+    if not (live or pilot) and (settings.moysklad_token or settings.product_thumbnail_upload_token):
         raise BotRuntimeError("Для проверки Telegram не нужны секреты МойСклад и миниатюр")
     return int(match.group(1)), admins, staff
+
+
+def validate_pilot_ids(admins, staff, environ=None):
+    environ = os.environ if environ is None else environ
+    ids = parse_ids(environ.get(PILOT_IDS_ENV, ""), required=True)
+    if not 2 <= len(ids) <= MAX_PILOT_IDS or not (admins | staff) <= ids or not ids - (admins | staff):
+        raise BotRuntimeError("Пилот: от 2 до 20 участников, включая всех сотрудников и хотя бы одного тестового клиента")
+    return ids
+
+
+def assert_pilot_clients(connection, ids):
+    from sqlalchemy import text
+    params = {f"id{i}": value for i, value in enumerate(sorted(ids))}
+    keys = ", ".join(f":{key}" for key in params)
+    if connection.execute(text(f"SELECT count(*) FROM public.clients WHERE telegram_id NOT IN ({keys})"), params).scalar_one():
+        raise BotRuntimeError("В рабочей базе есть клиенты вне списка пилота; требуется отдельное решение")
 
 
 async def verify_telegram(bot, expected_id):
@@ -97,7 +114,7 @@ def assert_stock_ready(connection):
 
 
 @asynccontextmanager
-async def polling_lock(engine):
+async def polling_lock(engine, pilot_ids=None):
     """Hold one session-level advisory lock for the entire polling process."""
     from sqlalchemy import text
     assert_runtime_url(engine.url)
@@ -106,6 +123,8 @@ async def polling_lock(engine):
             async with conn.begin():
                 await conn.execute(text("SET TRANSACTION READ ONLY"))
                 await conn.run_sync(assert_stock_ready)
+                if pilot_ids is not None:
+                    await conn.run_sync(lambda c: assert_pilot_clients(c, pilot_ids))
                 acquired = await conn.scalar(
                     text("SELECT pg_try_advisory_lock(:key)"), {"key": POLLING_LOCK_ID}
                 )
@@ -134,43 +153,51 @@ async def polling_lock(engine):
                 raise
 
 
-async def run(*, live=False):
+async def run(*, live=False, pilot=False):
+    if live:
+        raise BotRuntimeError("Публичный polling запрещён до отдельной приёмки D7.3")
     from app.core.config import settings
     from app.db.database import engine
     from run_production_application import check_database
     from aiogram import Bot
 
     assert_runtime_url(engine.url)
-    bot_id, admins, staff = validate_configuration(settings, live=live)
+    bot_id, admins, staff = validate_configuration(settings, live=live, pilot=pilot)
+    pilot_ids = validate_pilot_ids(admins, staff) if pilot else None
     # Schema/role must pass before any API call.
     await check_database(engine)
     try:
+        if pilot:
+            from app.production_launch_readiness import snapshot
+            readiness = await snapshot(engine)
+            if not readiness["ready"]:
+                raise BotRuntimeError("Рабочая инфраструктура не прошла D7.1")
         async with Bot(settings.bot_token) as bot:
             pending = await verify_telegram(bot, bot_id)
         print(f"[BOT CHECK] Telegram: @{BOT_USERNAME}; токен и идентификатор подтверждены", flush=True)
         print(f"[BOT CHECK] Webhook отсутствует; ожидающих обновлений: {pending}", flush=True)
         print(f"[BOT CHECK] Администраторов: {len(admins)}; классификаторов: {len(staff)}", flush=True)
-        if not live:
+        if not pilot:
             print("[BOT CHECK] OK: polling, отправка и МойСклад не запускались", flush=True)
             return
         if pending and os.environ.get("ECZ_BOT_ACCEPT_PENDING") != "accept":
             raise BotRuntimeError("Есть ожидающие обновления; требуется отдельное решение перед запуском")
-        async with polling_lock(engine):
+        async with polling_lock(engine, pilot_ids):
             from app.main import main as bot_main
-            print("[BOT LIVE] Проверки пройдены; начинается публичный polling", flush=True)
-            await bot_main(production_permit=_POLLING_PERMIT)
+            print(f"[BOT PILOT] Ограниченный polling: участников {len(pilot_ids)}; создание контрагентов отключено", flush=True)
+            await bot_main(production_permit=_POLLING_PERMIT, pilot_ids=pilot_ids)
     finally:
         await engine.dispose()
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["check", "live"])
+    parser.add_argument("mode", choices=["check", "pilot", "live"])
     args = parser.parse_args(argv)
     # Avoid logging exception input values from HTTP/ORM clients in this CLI.
     logging.basicConfig(level=logging.WARNING)
     try:
-        asyncio.run(run(live=args.mode == "live"))
+        asyncio.run(run(live=args.mode == "live", pilot=args.mode == "pilot"))
     except (ProductionSafetyError, BotRuntimeError) as error:
         print(f"[BOT CHECK] ОШИБКА: {error}", file=sys.stderr)
         return 1
