@@ -13,6 +13,7 @@ import sys
 from urllib.parse import urljoin, urlsplit
 
 from app.production_moysklad import API, ROOT, MoyskladCheckError, get_json, uid, validate_token
+from app.services.production_image_cache import original_extension
 
 MODE = "ECZ_IMAGE_CHECK_MODE"
 MAX_BYTES = 10 * 1024 * 1024
@@ -177,10 +178,13 @@ async def download_image(client, initial, token, hosts, *, resolve=public_dns):
 
 def make_thumbnail(data):
     from PIL import Image, ImageOps
-    if not data or len(data) > MAX_BYTES or not data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
-        raise ImageCheckError("Оригинал не является допустимым PNG/JPEG")
+    ext = original_extension(data)
+    if ext is None or len(data) > MAX_BYTES:
+        raise ImageCheckError("Оригинал не является допустимым PNG/JPEG/WebP")
     try:
-        with Image.open(io.BytesIO(data), formats=["PNG", "JPEG"]) as source:
+        with Image.open(io.BytesIO(data), formats=[{"png": "PNG", "jpg": "JPEG", "webp": "WEBP"}[ext]]) as source:
+            if ext == "webp" and getattr(source, "n_frames", 1) != 1:
+                raise ImageCheckError("Анимированный WebP не поддерживается для фото товара")
             if source.width * source.height > MAX_PIXELS:
                 raise ImageCheckError("Превышен лимит пикселей оригинала")
             source.load()
@@ -203,13 +207,20 @@ def make_thumbnail(data):
 
 def synthetic_check():
     from PIL import Image
-    fixture = io.BytesIO()
-    Image.new("RGBA", (320, 200), (0, 0, 0, 0)).save(fixture, "PNG")
-    result = make_thumbnail(fixture.getvalue())
-    with Image.open(io.BytesIO(result)) as photo:
-        photo.load()
-        if photo.format != "JPEG" or photo.size != (160, 100) or photo.getpixel((0, 0)) != (255, 255, 255):
-            raise ImageCheckError("Не пройдена контрольная конвертация Pillow")
+    for fmt in ("PNG", "JPEG", "WEBP"):
+        try:
+            fixture = io.BytesIO()
+            if fmt == "JPEG":
+                Image.new("RGB", (320, 200), "white").save(fixture, fmt)
+            else:
+                Image.new("RGBA", (320, 200), (0, 0, 0, 0)).save(fixture, fmt)
+            result = make_thumbnail(fixture.getvalue())
+            with Image.open(io.BytesIO(result)) as photo:
+                photo.load()
+                if photo.format != "JPEG" or photo.size != (160, 100) or photo.getpixel((0, 0)) != (255, 255, 255):
+                    raise ImageCheckError("Не пройдена контрольная конвертация Pillow")
+        except Exception as exc:
+            raise ImageCheckError(f"Не пройдена контрольная конвертация {fmt} → JPEG") from exc
 
 
 async def store_health(client):
@@ -277,7 +288,7 @@ async def run(action, limit, query):
         count, items = await catalog_sample(engine, limit, query)
         print(f"[IMAGE CHECK] Рабочий каталог: {count}; выборка: {len(items)}; схема и режим read-only подтверждены", flush=True)
         synthetic_check()
-        print("[IMAGE CHECK] Pillow: контрольный PNG → JPEG 160 px — OK", flush=True)
+        print("[IMAGE CHECK] Pillow: контрольные PNG/JPEG/WebP → JPEG 160 px — OK", flush=True)
         if action == "preview":
             import httpx
             options = dict(timeout=httpx.Timeout(15.0, connect=5.0), follow_redirects=False, trust_env=False)

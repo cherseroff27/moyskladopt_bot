@@ -25,7 +25,7 @@ MAX_GALLERY_BYTES = 50 * 1024**2
 MAX_STATE = 65536
 DISK_RESERVE = 2 * 1024**3
 DIGEST = re.compile(r"[0-9a-f]{64}")
-BLOB = re.compile(r"[0-9a-f]{64}\.(?:jpg|png)")
+BLOB = re.compile(r"[0-9a-f]{64}\.(?:jpg|png|webp)")
 PART = re.compile(r"\.partial-[A-Za-z0-9_-]+")
 TIMES = ("checked_at", "retry_at", "published_at", "publish_retry_at")
 
@@ -73,7 +73,7 @@ def check_state(state):
     size = 0
     for row in rows:
         if (not isinstance(row, dict) or set(row) != {"sha256", "ext", "size"}
-                or not valid_digest(row["sha256"]) or row["ext"] not in ("jpg", "png")
+                or not valid_digest(row["sha256"]) or row["ext"] not in ("jpg", "png", "webp")
                 or type(row["size"]) is not int or not 1 <= row["size"] <= MAX_IMAGE):
             raise CacheError("Некорректная запись оригинала")
         size += row["size"]
@@ -90,10 +90,26 @@ def first_digest(state):
     return state["gallery"][0]["sha256"] if state["gallery"] else None
 
 
+def original_extension(data):
+    """Recognize permitted signatures, not untrusted HTTP MIME/filenames.
+
+    This is not a decoder: fetch_gallery must decode before committing.
+    """
+    if not isinstance(data, bytes):
+        return None
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
 def image_row(data):
     if not isinstance(data, bytes) or not 0 < len(data) <= MAX_IMAGE:
         raise CacheError("Недопустимый размер оригинала")
-    ext = "jpg" if data.startswith(b"\xff\xd8\xff") else "png" if data.startswith(b"\x89PNG\r\n\x1a\n") else None
+    ext = original_extension(data)
     if not ext:
         raise CacheError("Недопустимый формат оригинала")
     return {"sha256": hashlib.sha256(data).hexdigest(), "ext": ext, "size": len(data)}

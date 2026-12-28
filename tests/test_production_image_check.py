@@ -105,6 +105,38 @@ class PillowTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(images.ImageCheckError):
                 images.make_thumbnail(data)
 
+    def test_static_webp_transparency_to_jpeg(self):
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new("RGBA", (320, 200), (0, 0, 0, 0)).save(out, "WEBP", lossless=True)
+        result = images.make_thumbnail(out.getvalue())
+        with Image.open(io.BytesIO(result)) as photo:
+            photo.load()
+            self.assertEqual((photo.format, photo.size), ("JPEG", (160, 100)))
+            self.assertEqual(photo.getpixel((0, 0)), (255, 255, 255))
+        self.assertLessEqual(len(result), images.MAX_THUMB)
+
+    def test_webp_invalid_payload_refused(self):
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new("RGB", (320, 200)).save(out, "WEBP")
+        valid = out.getvalue()
+        for data in (valid[:12], b"RIFF\x00\x00\x00\x00WAVE", b"<html>bad</html>"):
+            with self.subTest(data=data), self.assertRaises(images.ImageCheckError):
+                images.make_thumbnail(data)
+        with patch.object(images, "MAX_BYTES", len(valid) - 1), self.assertRaises(images.ImageCheckError):
+            images.make_thumbnail(valid)
+        with patch.object(images, "MAX_PIXELS", 500), self.assertRaisesRegex(images.ImageCheckError, "пикселей"):
+            images.make_thumbnail(valid)
+
+    def test_animated_webp_refused(self):
+        from PIL import Image
+        out = io.BytesIO()
+        Image.new("RGB", (40, 40), "red").save(
+            out, "WEBP", save_all=True, append_images=[Image.new("RGB", (40, 40), "blue")], duration=100)
+        with self.assertRaisesRegex(images.ImageCheckError, "Анимированный"):
+            images.make_thumbnail(out.getvalue())
+
     def test_pixel_limit(self):
         with patch.object(images, "MAX_PIXELS", 500):
             with self.assertRaisesRegex(images.ImageCheckError, "пикселей"):

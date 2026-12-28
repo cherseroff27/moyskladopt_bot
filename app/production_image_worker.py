@@ -292,9 +292,12 @@ async def rehearse(root):
     """Use a disposable subdirectory on the real volume and synthetic HTTP only."""
     import httpx
     from PIL import Image
-    image = io.BytesIO()
-    Image.new("RGB", (240, 150), "orange").save(image, "PNG")
-    original = image.getvalue()
+    originals = []
+    for fmt in ("WEBP", "PNG", "JPEG"):
+        image = io.BytesIO()
+        Image.new("RGB", (240, 150), "orange").save(image, fmt)
+        originals.append(image.getvalue())
+    originals = tuple(originals)
     item = "00000000-0000-4000-8000-000000000001"
     with tempfile.TemporaryDirectory(prefix="rehearse-", dir=root) as tmp:
         cache = Cache(tmp, 2 * 1024**2)
@@ -308,7 +311,7 @@ async def rehearse(root):
             raise WorkerError("Неожиданный синтетический запрос")
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle), follow_redirects=False) as client:
             async def fetch(_):
-                return (original,)
+                return originals
             async def submit(i):
                 return await publish(cache, i, client, "fixture-only")
             result = await cycle(cache, (item,), 1, fetch, submit, asyncio.Event(), pause=0)
@@ -316,11 +319,12 @@ async def rehearse(root):
             restored.recover()
             state = restored.state(item)
             if (not result["complete"] or result["published"] != 1
-                    or state["published_digest"] != hashlib.sha256(original).hexdigest()
-                    or restored.read_blob(item, state["gallery"][0]) != original
+                    or state["published_digest"] != hashlib.sha256(originals[0]).hexdigest()
+                    or tuple(restored.read_blob(item, row) for row in state["gallery"]) != originals
+                    or [row["ext"] for row in state["gallery"]] != ["webp", "png", "jpg"]
                     or select_items(restored, (item,), 1, time.time())):
                 raise WorkerError("Репетиция кэша, публикации или возобновления не пройдена")
-    print("[IMAGE WORKER] REHEARSE OK: синтетические оригинал/публикация/возобновление; временный кэш удалён", flush=True)
+    print("[IMAGE WORKER] REHEARSE OK: WebP/PNG/JPEG, публикация JPEG/возобновление; временный кэш удалён", flush=True)
 
 
 async def run(action, confirmation, limit, interval, query):

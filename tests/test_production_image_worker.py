@@ -34,9 +34,9 @@ BASE = Path(__file__).resolve().parents[1]
 NOW = 1_798_000_000
 
 
-def picture(color="red"):
+def picture(color="red", fmt="PNG"):
     buf = io.BytesIO()
-    Image.new("RGB", (240, 150), color).save(buf, "PNG")
+    Image.new("RGB", (240, 150), color).save(buf, fmt)
     return buf.getvalue()
 
 
@@ -145,6 +145,34 @@ class CacheTests(unittest.TestCase):
         state = new.state(ITEM)
         self.assertEqual([new.read_blob(ITEM, r) for r in state["gallery"]], [self.a, self.b])
         self.assertEqual(state["checked_at"], NOW)
+
+    def test_webp_mixed_gallery_preserves_originals_and_old_manifests(self):
+        webp = picture("green", "WEBP")
+        jpeg = picture("red", "JPEG")
+        self.cache.commit_gallery(ITEM, (self.a, jpeg), NOW)
+        old = self.cache.state(ITEM)
+        self.cache.commit_gallery(SECOND, (webp, self.a, jpeg), NOW)
+        new = Cache(self.root, 2 * 1024**2, disk_reserve=0)
+        new.recover()
+        self.assertEqual(new.state(ITEM), old)
+        self.assertEqual([new.read_blob(ITEM, r) for r in old["gallery"]], [self.a, jpeg])
+        gallery = new.state(SECOND)["gallery"]
+        self.assertEqual([r["ext"] for r in gallery], ["webp", "png", "jpg"])
+        self.assertEqual([new.read_blob(SECOND, r) for r in gallery], [webp, self.a, jpeg])
+        self.assertEqual(gallery[0]["sha256"], hashlib.sha256(webp).hexdigest())
+
+    def test_webp_recovery_only_removes_unreferenced_blobs(self):
+        webp = picture("green", "WEBP")
+        self.cache.commit_gallery(ITEM, (webp,), NOW)
+        directory = self.cache.directory(ITEM)
+        orphan = directory / ("0" * 64 + ".webp")
+        orphan.write_bytes(b"orphan")
+        new = Cache(self.root, 2 * 1024**2, disk_reserve=0)
+        new.recover()
+        self.assertFalse(orphan.exists())
+        self.assertEqual(new.read_blob(ITEM, new.state(ITEM)["gallery"][0]), webp)
+        new.commit_gallery(ITEM, (self.a,), NOW + 1)
+        self.assertFalse(list(directory.glob("*.webp")))
 
     def test_identical_refresh_reuses_blobs(self):
         self.cache.commit_gallery(ITEM, (self.a,), NOW)
@@ -278,6 +306,15 @@ class GalleryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(out), 2)
         self.assertEqual(links.await_count, 2)
 
+    async def test_webp_gallery_fetch_preserves_all_original_bytes(self):
+        originals = (picture("red", "WEBP"), picture("blue", "WEBP"))
+        with patch.object(worker, "gallery_links", new=AsyncMock(return_value=(URL, URL2))) as links, \
+             patch.object(source, "download_image", new=AsyncMock(side_effect=originals)), \
+             patch.object(worker.asyncio, "sleep", new=AsyncMock()):
+            out = await worker.fetch_gallery(None, None, ITEM, TOKEN, set())
+        self.assertEqual(out, originals)
+        self.assertEqual(links.await_count, 2)
+
     async def test_invalid_second_image_refuses_entire_fetch(self):
         with patch.object(worker, "gallery_links", new=AsyncMock(return_value=(URL, URL2))), \
              patch.object(source, "download_image", new=AsyncMock(side_effect=(picture(), b"broken"))), \
@@ -326,6 +363,29 @@ class PublishAndCycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.method for r in self.requests], ["PUT", "GET"])
         self.assertEqual(self.requests[0].headers["Authorization"], f"Bearer {SECRET}")
         self.assertNotIn("Authorization", self.requests[1].headers)
+
+    async def test_webp_retry_and_publish_jpeg_without_touching_old_gallery(self):
+        self.cache.commit_gallery(SECOND, (picture(),), self.now)
+        old = self.cache.state(SECOND)
+        self.cache.save_state(ITEM, {**self.cache.state(ITEM), "retry_at": self.now-1})
+        original = picture("green", "WEBP")
+        fetch = AsyncMock(return_value=(original,))
+        async def submit(item):
+            self.assertEqual(item, ITEM)
+            return await self.publish()
+        result = await worker.cycle(self.cache, (ITEM,), 1, fetch, submit, asyncio.Event(),
+                                    emit=lambda _: None, pause=0)
+        self.assertTrue(result["complete"])
+        state = self.cache.state(ITEM)
+        self.assertEqual(state["retry_at"], 0)
+        self.assertEqual(state["published_digest"], hashlib.sha256(original).hexdigest())
+        self.assertEqual(self.cache.read_blob(ITEM, state["gallery"][0]), original)
+        self.assertEqual(self.cache.state(SECOND), old)
+        with Image.open(io.BytesIO(self.requests[0].content)) as thumb:
+            thumb.load()
+            self.assertEqual((thumb.format, thumb.size), ("JPEG", (160, 100)))
+        self.assertTrue(str(self.requests[0].url).endswith(".jpg"))
+        self.assertEqual([r.method for r in self.requests], ["PUT", "GET"])
 
     async def test_failed_publication_does_not_confirm(self):
         self.cache.commit_gallery(ITEM, (picture(),), self.now)
